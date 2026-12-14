@@ -13,7 +13,7 @@ export function errorResult(message: string): CallToolResult {
 export function requireCredentials(creds: DickerDataCredentials | null): CallToolResult | null {
   if (!creds) {
     return errorResult(
-      'No Dicker Data credentials configured. Set DICKERDATA_ACCOUNT_CODE and DICKERDATA_ACCESS_TOKEN.'
+      'No Dicker Data credentials available for this request.'
     );
   }
   return null;

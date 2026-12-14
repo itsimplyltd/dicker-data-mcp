@@ -1,1 +1,1 @@
-export type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+export type { CallToolResult } from '@modelcontextprotocol/server';

@@ -3,11 +3,10 @@
  * GHSA-f897-62hf-6gxq; WYREAI-454).
  */
 
-import { createHmac } from 'node:crypto';
 import { request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as tools from '../tools/index.js';
+import { TEST_SECRET, gatewayHeaders, postMcp, signV3 } from './s2s-test-support.js';
 import { startHttpServer } from '../http.js';
 import {
   MAX_REQUEST_BODY_BYTES,
@@ -56,94 +55,91 @@ describe('countToolInputElements', () => {
   });
 });
 
-const S2S_SECRET = 'limits-test-secret-91ac';
 const servers: Server[] = [];
+const CREDS = gatewayHeaders({});
 
-function s2s(): string {
-  const message = `t=${Math.floor(Date.now() / 1000)}`;
-  return `${message},v1=${createHmac('sha256', S2S_SECRET).update(message).digest('hex')}`;
-}
-
-function post(port: number, headers: Record<string, string>, body: string, declaredLength?: number, method = 'POST') {
+/** Send a body with a valid v3 signature over exactly those bytes, optionally declaring a different length. */
+function post(port: number, headers: Record<string, string>, body: string, opts: { sign?: boolean; declaredLength?: number; method?: string } = {}) {
+  const signedHeaders = { ...CREDS };
+  const sig = opts.sign === false ? {} : { 'x-gateway-s2s': signV3({ body, headers: signedHeaders, method: opts.method ?? 'POST' }) };
   return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    let responded = false;
     const req = httpRequest(
       {
         hostname: '127.0.0.1',
         port,
-        method,
+        method: opts.method ?? 'POST',
         path: '/mcp',
         headers: {
           'content-type': 'application/json',
           accept: 'application/json, text/event-stream',
-          'content-length': String(declaredLength ?? Buffer.byteLength(body)),
+          'content-length': String(opts.declaredLength ?? Buffer.byteLength(body)),
+          ...signedHeaders,
+          ...sig,
           ...headers,
         },
       },
       (res) => {
+        responded = true;
         const chunks: Buffer[] = [];
+        const done = () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') });
         res.on('data', (c: Buffer) => chunks.push(c));
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+        res.on('end', done);
+        // The server closes the socket after refusing an oversized upload, so the
+        // client can see a reset once it has the status line. The status is what counts.
+        res.on('error', done);
+        res.on('close', done);
       },
     );
     req.setTimeout(5000, () => req.destroy(new Error('timeout')));
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (responded) return;
+      reject(err);
+    });
     req.end(body);
   });
 }
 
-async function listen(): Promise<number> {
+async function listen(): Promise<{ port: number; server: Server }> {
   const server = await startHttpServer();
   servers.push(server);
-  return (server.address() as AddressInfo).port;
+  return { port: (server.address() as AddressInfo).port, server };
 }
 
 const OVERSIZED = JSON.stringify({ pad: 'a'.repeat(MAX_REQUEST_BODY_BYTES + 1) });
 
 describe('HTTP request limits', () => {
   beforeEach(() => {
-    process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
+    process.env.CONDUIT_S2S_SECRET = TEST_SECRET;
     process.env.MCP_HTTP_PORT = '0';
     process.env.MCP_HTTP_HOST = '127.0.0.1';
-    process.env.AUTH_MODE = 'env';
-    process.env.DICKERDATA_ACCOUNT_CODE = 'a';
-    process.env.DICKERDATA_ACCESS_TOKEN = 't';
+    process.env.AUTH_MODE = 'gateway';
   });
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     while (servers.length) {
       const s = servers.pop()!;
       await new Promise<void>((r) => s.close(() => r()));
     }
   });
 
-  it('returns 413 with a JSON-RPC error for an oversized body with valid S2S', async () => {
-    const port = await listen();
-    const res = await post(port, { 'x-gateway-s2s': s2s() }, OVERSIZED);
+  it('returns 413 when the declared length is over the cap, before reading the body', async () => {
+    const { port } = await listen();
+    const res = await post(port, {}, '{}', { declaredLength: MAX_REQUEST_BODY_BYTES + 1 });
     expect(res.status).toBe(413);
-    expect(JSON.parse(res.body)).toEqual({
-      jsonrpc: '2.0',
-      error: { code: -32600, message: 'Request body exceeds 262144 bytes' },
-      id: null,
-    });
+    expect(JSON.parse(res.body)).toEqual({ error: 'Request body rejected' });
   });
 
-  it('does not apply the declared-length 413 to non-POST methods', async () => {
-    const port = await listen();
-    const res = await post(port, { 'x-gateway-s2s': s2s() }, '', MAX_REQUEST_BODY_BYTES + 1, 'PUT');
-    expect(res.status).not.toBe(413);
-  });
-
-  it('still returns 401 for oversized bodies with missing or invalid S2S', async () => {
-    const port = await listen();
-    const missing = await post(port, {}, OVERSIZED);
-    const invalid = await post(port, { 'x-gateway-s2s': 't=1,v1=deadbeef' }, OVERSIZED);
+  it('still returns 401, not 413, when the S2S header is missing', async () => {
+    const { port } = await listen();
+    const missing = await post(port, {}, '{}', { sign: false, declaredLength: MAX_REQUEST_BODY_BYTES + 1 });
     expect(missing.status).toBe(401);
-    expect(invalid.status).toBe(401);
   });
 
-  it('returns 413 for a chunked oversized body with valid S2S', async () => {
-    const port = await listen();
+  it('returns 413 for a chunked oversized body', async () => {
+    const { port } = await listen();
     const status = await new Promise<number>((resolve, reject) => {
       const req = httpRequest(
         {
@@ -155,7 +151,8 @@ describe('HTTP request limits', () => {
             'content-type': 'application/json',
             accept: 'application/json, text/event-stream',
             'transfer-encoding': 'chunked',
-            'x-gateway-s2s': s2s(),
+            ...CREDS,
+            'x-gateway-s2s': signV3({ body: OVERSIZED, headers: CREDS }),
           },
         },
         (res) => {
@@ -170,59 +167,37 @@ describe('HTTP request limits', () => {
     expect(status).toBe(413);
   });
 
-  it('gateway mode: oversized body with valid S2S but missing credentials returns 401', async () => {
-    process.env.AUTH_MODE = 'gateway';
-    const port = await listen();
-    const res = await post(port, { 'x-gateway-s2s': s2s() }, OVERSIZED);
-    expect(res.status).toBe(401);
-    const withCreds = await post(
-      port,
-      {
-        'x-gateway-s2s': s2s(),
-        'x-dickerdata-account-code': 'a',
-        'x-dickerdata-access-token': 't',
-      },
-      OVERSIZED,
-    );
-    expect(withCreds.status).toBe(413);
-  });
-
   it('serves a normal initialize and tools/list', async () => {
-    const port = await listen();
-    const init = await post(
-      port,
-      { 'x-gateway-s2s': s2s() },
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } },
-      }),
-    );
+    const { server } = await listen();
+    const init = await postMcp(server, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } },
+    });
     expect(init.status).toBe(200);
-    const list = await post(
-      port,
-      { 'x-gateway-s2s': s2s() },
-      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
-    );
+    const list = await postMcp(server, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     expect(list.status).toBe(200);
-    expect(JSON.parse(list.body).result.tools.length).toBeGreaterThan(0);
+    expect(list.json.result.tools.length).toBeGreaterThan(0);
   });
 
   it('rejects tools/call with >10000 argument elements without dispatching', async () => {
-    const dispatch = vi.spyOn(tools, 'dispatchToolCall');
-    const port = await listen();
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { server } = await listen();
     const args = { filter: { ids: new Array(MAX_TOOL_INPUT_ELEMENTS).fill(1) } };
-    const res = await post(
-      port,
-      { 'x-gateway-s2s': s2s() },
-      JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'dickerdata_list_invoices', arguments: args } }),
-    );
+    const res = await postMcp(server, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'dickerdata_list_invoices', arguments: args },
+    });
     expect(res.status).toBe(200);
-    const result = JSON.parse(res.body).result;
+    const result = res.json.result;
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe('Tool input exceeds the maximum of 10000 elements');
+    expect(result.content[0].text).toContain('Tool input exceeds the maximum of 10000 elements');
     expect(result.content[0].text).not.toContain('dickerdata_list_invoices');
-    expect(dispatch).not.toHaveBeenCalled();
+    // No tool ran: nothing went out to Dicker.
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

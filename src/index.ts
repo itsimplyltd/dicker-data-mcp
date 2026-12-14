@@ -1,8 +1,9 @@
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { createServer } from './server.js';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import { createRequestFactory, describeWritePolicy } from './server.js';
 import { logger } from './utils/logger.js';
 
-const server = createServer();
-const transport = new StdioServerTransport();
-await server.connect(transport);
+serveStdio(createRequestFactory('stdio'), {
+  onerror: (error) => logger.error('MCP stdio serving error', { error: error instanceof Error ? error.message : String(error) }),
+});
 logger.info('Dicker Data MCP server started (stdio)');
+logger.info(describeWritePolicy('stdio'));
