@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { logger } from './utils/logger.js';
 import {
@@ -26,21 +25,14 @@ export { DickerDataApiError, DickerDataAuthError, requestAccessKey };
 /** Dicker Data's GetPrice accepts at most this many part numbers per call. */
 export const MAX_GET_PRICE_PRODUCTS = 500;
 
-// Request-scoped credential store. In gateway mode the HTTP layer runs each
-// request inside runWithCredentials({accountCode, accessToken});
-// getCredentials() reads from it. Falls back to process.env for
-// stdio/single-tenant mode.
-const credStore = new AsyncLocalStorage<DickerDataCredentials>();
-
-export function runWithCredentials<T>(creds: DickerDataCredentials, fn: () => T): T {
-  return credStore.run(creds, fn);
-}
-
-export function getCredentials(): DickerDataCredentials | null {
-  const scoped = credStore.getStore();
-  if (scoped?.accountCode && scoped?.accessToken) return scoped;
-  const accountCode = process.env.DICKERDATA_ACCOUNT_CODE;
-  const accessToken = process.env.DICKERDATA_ACCESS_TOKEN;
+/**
+ * Credentials from the process environment. Used only by stdio and
+ * AUTH_MODE=env; gateway mode never calls this and takes credentials from the
+ * request headers (see context.ts).
+ */
+export function getEnvCredentials(): DickerDataCredentials | null {
+  const accountCode = process.env.DICKERDATA_ACCOUNT_CODE?.trim();
+  const accessToken = process.env.DICKERDATA_ACCESS_TOKEN?.trim();
   if (!accountCode || !accessToken) {
     logger.warn('Missing credentials', { hasAccountCode: !!accountCode, hasAccessToken: !!accessToken });
     return null;

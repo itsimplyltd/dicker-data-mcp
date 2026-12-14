@@ -1,5 +1,6 @@
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { getCredentials, getPrice, getPricing, MAX_GET_PRICE_PRODUCTS } from '../client.js';
+import type { Tool } from '@modelcontextprotocol/server';
+import { getPrice, getPricing, MAX_GET_PRICE_PRODUCTS } from '../client.js';
+import type { DickerDataCredentials } from '../types.js';
 import type { CallToolResult } from './types.js';
 import { errorResult, requireCredentials, textResult } from './shared.js';
 
@@ -39,8 +40,11 @@ export const PRICING_TOOLS: Tool[] = [
   },
 ];
 
-export async function handlePricingTool(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
-  const creds = getCredentials();
+export async function handlePricingTool(
+  name: string,
+  args: Record<string, unknown>,
+  creds: DickerDataCredentials | null
+): Promise<CallToolResult> {
   const missing = requireCredentials(creds);
   if (missing) return missing;
 

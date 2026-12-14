@@ -29,7 +29,9 @@ Copy [`.env.example`](.env.example) and set the variables below.
 | `DICKERDATA_BASE_URL` | No | Full API base URL (https). Overrides `DICKERDATA_ENVIRONMENT`. |
 | `DICKERDATA_API_VERSION` | No | Value of the `DD-ApiVersion` header. Defaults to `1.0`. |
 | `MCP_TRANSPORT` | No | `stdio` (default) or `http`. |
-| `AUTH_MODE` | No | `gateway` (Docker image and Compose default) or `env`. Gateway mode requires `X-DickerData-Account-Code` and `X-DickerData-Access-Token` on each `/mcp` request and never falls back to `DICKERDATA_*`. `env` uses those variables after S2S auth succeeds. |
+| `AUTH_MODE` | No | HTTP only. `gateway` (default; also the Docker image and Compose setting) or `env`. Gateway mode requires `X-DickerData-Account-Code` and `X-DickerData-Access-Token` on each `/mcp` request and never falls back to `DICKERDATA_*`. `env` uses those variables after S2S auth succeeds. |
+| `DICKER_ENABLE_ORDERS` | No | Set to `true` to register `dickerdata_create_order`, which places REAL orders charged to the account. Off by default: the tool is not listed and cannot be called. In gateway mode the request must also be S2S v3 with write tier (see below). |
+| `ITSL_S2S_MIN_VERSION` | No | Raises the minimum S2S version. The floor is 3 and is fixed in code, so this can only tighten; an invalid value counts as 3. The effective minimum is logged at boot. |
 | `CONDUIT_S2S_SECRET` | Yes for HTTP | Service-to-service secret. The HTTP server logs an error and exits non-zero when this is empty or a known placeholder. Compose will not start without it. Never commit a real value. |
 | `MCP_ALLOW_INSECURE_DEV` | No | Set to exactly `1` only for local development to start HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning, does not enforce `X-Gateway-S2S`, and binds `127.0.0.1` only. A non-loopback `MCP_HTTP_HOST` is overridden and logged. A placeholder secret still refuses to start. |
 | `MCP_HTTP_HOST` | No | Bind address when a secret is configured. Unset means `0.0.0.0`. The container image sets `0.0.0.0`. Ignored in favor of `127.0.0.1` when the insecure-dev bypass is on. |
@@ -40,11 +42,20 @@ Copy [`.env.example`](.env.example) and set the variables below.
 
 ### HTTP authentication
 
-With `MCP_TRANSPORT=http` and `CONDUIT_S2S_SECRET` set, every `/mcp` request must include `X-Gateway-S2S`. The value is `t=<unix seconds>,v1=<hex hmac-sha256>`. The hex digest is HMAC-SHA256 over the exact ASCII string `t=<unix seconds>` (the same prefix that appears in the header), keyed with `CONDUIT_S2S_SECRET`, encoded as 64 lowercase hex characters. The timestamp must be within 300 seconds of the server clock. A missing or invalid header returns 401. The secret is never written to logs or the response.
+With `MCP_TRANSPORT=http` and `CONDUIT_S2S_SECRET` set, every `/mcp` request must include `X-Gateway-S2S`. Only S2S **version 3** is accepted (this server has never shipped a legacy header, so there is no v1/v2 fallback). The value is `t=<unix seconds>,n=<32 hex nonce>,sh=<signed header names>,v3=<64 hex>`, an HMAC-SHA256 keyed with `CONDUIT_S2S_SECRET` (at least 32 characters) over a canonical string that binds the audience (`dickerdata`), method, the raw path `/mcp`, the SHA-256 of the body, and the SHA-256 of every signed header. The timestamp must be within 30 seconds, and a nonce cannot be replayed. A missing, invalid, replayed or legacy header returns 401. The secret is never written to logs or the response. The verifier is `src/itsl/s2s-v3.ts`, vendored unchanged from the gateway and pinned by a test.
 
 ```
-X-Gateway-S2S: t=1710000000,v1=<64 lowercase hex chars>
+X-Gateway-S2S: t=1710000000,n=<32 hex>,sh=x-dickerdata-access-token;...,v3=<64 hex>
 ```
+
+Headers the gateway sends on every request, all covered by the signature (an unsigned copy is refused):
+
+| Header | Meaning |
+|---|---|
+| `X-DickerData-Account-Code` | Dicker account code for this request. |
+| `X-DickerData-Access-Token` | Dicker long-lived access token for this request. |
+| `X-Mcp-Tier` | Caller tier. Only the exact value `write` is write; anything else is read. Honoured only on S2S v3 requests. |
+| `X-Mcp-User` | Caller UPN, percent-encoded. Used for the audit log of write-tool calls only. |
 
 Known placeholders are rejected at startup and do not count as a configured secret: `changeme`, `change-me`, `secret`, `example`, `placeholder`, `replace-me`, `your-secret`, `your-s2s-secret`, `s2s-secret`, `replace-with-a-real-secret`. Generate a value with `openssl rand -hex 32`.
 
@@ -52,7 +63,7 @@ In `AUTH_MODE=gateway`, `/mcp` also requires `X-DickerData-Account-Code` and `X-
 
 ### Request limits
 
-- HTTP request bodies are capped at 256 KiB (262144 bytes). After the `X-Gateway-S2S` check (and, in `AUTH_MODE=gateway`, the vendor credential header check) passes, a `Content-Length` above the cap returns 413 with a JSON-RPC error; bodies without `Content-Length` are capped by the MCP SDK transport. Unauthenticated requests still get 401 first.
+- HTTP request bodies are capped at 256 KiB (262144 bytes). The body is read once, up to the cap, so the signature can cover its exact bytes: a `Content-Length` above the cap, or a body that grows past it, returns 413 and closes the connection. A request with no `X-Gateway-S2S` header gets 401 before any body is read.
 - `tools/call` arguments are capped at 10,000 elements (every array item and object key at any depth). Larger inputs return an `isError` tool result and are never dispatched.
 
 These limits address CVE-2026-111768 / GHSA-46jr-4wx8-v453 (memory exhaustion during validation) and GHSA-f897-62hf-6gxq (no request body / batch cap).
@@ -64,7 +75,7 @@ These limits address CVE-2026-111768 / GHSA-46jr-4wx8-v453 (memory exhaustion du
 - `dickerdata_get_price` - live account price and stock via `POST /api/Dickerdata/GetPrice`, for up to 500 part numbers per call (`productCodes`, or a single `productCode`). More than 500 is rejected with a tool error rather than split into several calls, because every call counts against the 1600/day limit.
 
 ### Orders
-- `dickerdata_create_order` - place a purchase order, charged to the account the token belongs to. Required: `customerPORef` (sent as `Header.OrderNumber`), `deliveryContact` (`phone`, `email`), `partShipped` (`Y`/`N`), and `deliveryAttention` plus `deliveryAddress` unless `shippingMethod` is `Collect`. Optional: `currencyCode`, `branchAccountCode`, `quoteNumber`, and per item `serialNumbers` and `enduserFields` (vendor-specific; get the required set from Dicker's GetOrderTemplate).
+- `dickerdata_create_order` (**write**, off by default) - place a purchase order, charged to the account the token belongs to. Required: `customerPORef` (sent as `Header.OrderNumber`), `deliveryContact` (`phone`, `email`), `partShipped` (`Y`/`N`), and `deliveryAttention` plus `deliveryAddress` unless `shippingMethod` is `Collect`. Optional: `currencyCode`, `branchAccountCode`, `quoteNumber`, and per item `serialNumbers` and `enduserFields` (vendor-specific; get the required set from Dicker's GetOrderTemplate).
 - `dickerdata_get_order_details` - look up a single order.
 - `dickerdata_list_orders` - list orders matching account code / order / backorder / PO number.
 - `dickerdata_get_order_serials` - shipped serial numbers for an order.
@@ -74,17 +85,33 @@ These limits address CVE-2026-111768 / GHSA-46jr-4wx8-v453 (memory exhaustion du
 - `dickerdata_list_invoices` - invoices within a date range.
 - `dickerdata_get_invoice_details` - line-item detail for a sales order/invoice.
 
+### Read and write tools
+
+Only `dickerdata_create_order` writes (it places a real order). The other seven tools are read-only. `dickerdata_create_order` is registered only when `DICKER_ENABLE_ORDERS=true` and:
+
+- in gateway mode, the request is S2S v3 and carries `X-Mcp-Tier: write`. Any other request, including one with no tier header, gets the read tools only; the write tool is neither listed nor callable.
+- in stdio and `AUTH_MODE=env` (single-tenant processes the operator starts themselves), the flag alone decides.
+
+Test orders against staging (`DICKERDATA_ENVIRONMENT=staging`) first.
+
+### Untrusted data
+
+Every tool result, including errors, is returned inside `<dicker-data>` ... `</dicker-data>` followed by a short note that the block is data and not instructions. A literal closing tag inside the payload is escaped as `&lt;/dicker-data&gt;`.
+
 ## Scope
 
 This is a v1 / MVP surface covering the core distributor workflow (pricing, ordering, tracking, invoicing). Explicitly out of scope for now: Microsoft CSP/ESD subscription management, Autodesk subscriptions, and annuity-order endpoints - these are much larger, vendor-specific surfaces distinct from core distribution. They can be added as a follow-up if there's demand.
 
 ## Development
 
+Built on MCP TypeScript SDK v2 (`@modelcontextprotocol/server` and `@modelcontextprotocol/node`, pinned). `/mcp` serves both protocol eras: 2026-07-28 (`server/discover`) natively and 2025-era clients through the stateless legacy fallback. A fresh server is built for every request.
+
 ```bash
 npm install
 npm run build
 npm test
-npm run lint   # tsc --noEmit
+npm run lint    # tsc --noEmit
+npm run smoke   # signed dual-era smoke test against dist/http.js (run build first)
 ```
 
 ## Docker

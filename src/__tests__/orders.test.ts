@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearAccessKeyCache } from '../access-key.js';
 import { buildCreateOrder, handleOrderTool } from '../tools/orders.js';
-import { runWithCredentials } from '../client.js';
 import { jsonResponse, keyResponse, textOf } from './test-helpers.js';
 
 const validArgs = {
@@ -33,7 +32,7 @@ describe('handleOrderTool', () => {
       jsonResponse({ OrderOut: { Status: 'SUCCESS', SalesOrderNumber: 'SO12345' } })
     );
 
-    const result = await runWithCredentials(creds, () => handleOrderTool('dickerdata_create_order', validArgs));
+    const result = await handleOrderTool('dickerdata_create_order', validArgs, creds);
 
     expect(result.isError).toBeUndefined();
     expect(textOf(result)).toContain('SO12345');
@@ -73,7 +72,7 @@ describe('handleOrderTool', () => {
     ['no attention', { ...validArgs, deliveryAttention: undefined }, /deliveryAttention/],
   ])('rejects %s without calling the vendor', async (_label, args, pattern) => {
     const creds = { accountCode: 'ACC-ORD-2', accessToken: 'tok-ord-2' };
-    const result = await runWithCredentials(creds, () => handleOrderTool('dickerdata_create_order', args));
+    const result = await handleOrderTool('dickerdata_create_order', args, creds);
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(pattern);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -94,9 +93,7 @@ describe('handleOrderTool', () => {
       .mockResolvedValueOnce(keyResponse('ak-fresh'))
       .mockResolvedValueOnce(jsonResponse({ OrderNumber: 'SO99999' }));
 
-    const result = await runWithCredentials(creds, () =>
-      handleOrderTool('dickerdata_get_order_details', { orderNumber: 'SO99999' })
-    );
+    const result = await handleOrderTool('dickerdata_get_order_details', { orderNumber: 'SO99999' }, creds);
 
     expect(result.isError).toBeUndefined();
     expect(textOf(result)).toContain('SO99999');
@@ -111,7 +108,7 @@ describe('handleOrderTool', () => {
 
   it('dickerdata_get_consignment_status requires a consignmentNumber', async () => {
     const creds = { accountCode: 'ACC-ORD-4', accessToken: 'tok-ord-4' };
-    const result = await runWithCredentials(creds, () => handleOrderTool('dickerdata_get_consignment_status', {}));
+    const result = await handleOrderTool('dickerdata_get_consignment_status', {}, creds);
     expect(result.isError).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
   });

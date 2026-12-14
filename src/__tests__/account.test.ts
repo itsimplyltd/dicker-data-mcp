@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleAccountTool } from '../tools/account.js';
-import { runWithCredentials } from '../client.js';
 import { textOf } from './test-helpers.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -27,9 +26,7 @@ describe('handleAccountTool', () => {
       )
       .mockResolvedValueOnce(jsonResponse({ Invoices: [{ InvoiceNumber: 'INV1' }] }));
 
-    const result = await runWithCredentials(creds, () =>
-      handleAccountTool('dickerdata_list_invoices', { startDate: '2026-01-01', endDate: '2026-01-31' })
-    );
+    const result = await handleAccountTool('dickerdata_list_invoices', { startDate: '2026-01-01', endDate: '2026-01-31' }, creds);
 
     expect(result.isError).toBeUndefined();
     expect(textOf(result)).toContain('INV1');
@@ -43,7 +40,7 @@ describe('handleAccountTool', () => {
 
   it('dickerdata_get_invoice_details requires a salesOrderNumber', async () => {
     const creds = { accountCode: 'ACC-INV-2', accessToken: 'tok-inv-2' };
-    const result = await runWithCredentials(creds, () => handleAccountTool('dickerdata_get_invoice_details', {}));
+    const result = await handleAccountTool('dickerdata_get_invoice_details', {}, creds);
     expect(result.isError).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -56,13 +53,11 @@ describe('handleAccountTool', () => {
       )
       .mockResolvedValueOnce(jsonResponse({ LineItems: [] }));
 
-    await runWithCredentials(creds, () =>
-      handleAccountTool('dickerdata_get_invoice_details', {
+    await handleAccountTool('dickerdata_get_invoice_details', {
         salesOrderNumber: 'SO1',
         salesOrderNumberSuffix: 'A',
         includeCustomerQualification: true,
-      })
-    );
+      }, creds);
 
     const url = new URL(fetchMock.mock.calls[1][0] as string);
     expect(url.searchParams.get('request.salesOrderNumber')).toBe('SO1');

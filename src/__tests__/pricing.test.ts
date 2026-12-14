@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handlePricingTool, PRICING_TOOLS } from '../tools/pricing.js';
 import { clearAccessKeyCache } from '../access-key.js';
-import { runWithCredentials } from '../client.js';
 import { jsonResponse, keyResponse, textOf } from './test-helpers.js';
 
 describe('pricing tool descriptions', () => {
@@ -39,9 +38,7 @@ describe('handlePricingTool', () => {
         jsonResponse({ SearchResult: [{ PartNumber: 'ABC123', UnitPrice: '10.00', SOH: '5' }] })
       );
 
-    const result = await runWithCredentials(creds, () =>
-      handlePricingTool('dickerdata_get_pricing', { productCodes: ['ABC123'] })
-    );
+    const result = await handlePricingTool('dickerdata_get_pricing', { productCodes: ['ABC123'] }, creds);
 
     expect(result.isError).toBeUndefined();
     expect(textOf(result)).toContain('ABC123');
@@ -60,17 +57,18 @@ describe('handlePricingTool', () => {
   it('dickerdata_get_pricing rejects an empty productCodes array without calling the vendor', async () => {
     const creds = { accountCode: 'ACC-TOOL-2', accessToken: 'tok-tool-2' };
 
-    const result = await runWithCredentials(creds, () =>
-      handlePricingTool('dickerdata_get_pricing', { productCodes: [] })
-    );
+    const result = await handlePricingTool('dickerdata_get_pricing', { productCodes: [] }, creds);
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(/non-empty array/);
     expect(fetchMock).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
   });
 
-  it('returns an error result when no credentials are configured', async () => {
-    const result = await handlePricingTool('dickerdata_get_pricing', { productCodes: ['ABC123'] });
+  it('returns an error result when no credentials are supplied, even if the environment has some', async () => {
+    vi.stubEnv('DICKERDATA_ACCOUNT_CODE', 'env-account');
+    vi.stubEnv('DICKERDATA_ACCESS_TOKEN', 'env-token');
+    const result = await handlePricingTool('dickerdata_get_pricing', { productCodes: ['ABC123'] }, null);
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(/No Dicker Data credentials/);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -82,9 +80,7 @@ describe('handlePricingTool', () => {
       .mockResolvedValueOnce(keyResponse('ak-tool-3'))
       .mockResolvedValueOnce(jsonResponse({ Products: [{ PartNumber: 'XYZ999', Price: 99 }] }));
 
-    const result = await runWithCredentials(creds, () =>
-      handlePricingTool('dickerdata_get_price', { productCodes: ['XYZ999', ' ABC '] })
-    );
+    const result = await handlePricingTool('dickerdata_get_price', { productCodes: ['XYZ999', ' ABC '] }, creds);
 
     expect(result.isError).toBeUndefined();
     expect(textOf(result)).toContain('XYZ999');
@@ -99,7 +95,7 @@ describe('handlePricingTool', () => {
   it('dickerdata_get_price still accepts a single productCode', async () => {
     const creds = { accountCode: 'ACC-TOOL-5', accessToken: 'tok-tool-5' };
     fetchMock.mockResolvedValueOnce(keyResponse('ak-5')).mockResolvedValueOnce(jsonResponse({}));
-    await runWithCredentials(creds, () => handlePricingTool('dickerdata_get_price', { productCode: 'ONE' }));
+    await handlePricingTool('dickerdata_get_price', { productCode: 'ONE' }, creds);
     expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toEqual({ Products: ['ONE'] });
   });
 
@@ -107,22 +103,18 @@ describe('handlePricingTool', () => {
     const creds = { accountCode: 'ACC-TOOL-4', accessToken: 'tok-tool-4' };
     const many = (n: number) => Array.from({ length: n }, (_, i) => `PN${i}`);
     fetchMock.mockResolvedValueOnce(keyResponse('ak-4')).mockResolvedValueOnce(jsonResponse({}));
-    const ok = await runWithCredentials(creds, () => handlePricingTool('dickerdata_get_price', { productCodes: many(500) }));
+    const ok = await handlePricingTool('dickerdata_get_price', { productCodes: many(500) }, creds);
     expect(ok.isError).toBeUndefined();
 
     fetchMock.mockClear();
-    const tooMany = await runWithCredentials(creds, () =>
-      handlePricingTool('dickerdata_get_price', { productCodes: many(501) })
-    );
+    const tooMany = await handlePricingTool('dickerdata_get_price', { productCodes: many(501) }, creds);
     expect(tooMany.isError).toBe(true);
     expect(textOf(tooMany)).toMatch(/501.*at most 500/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('dickerdata_get_price requires at least one part number without calling fetch', async () => {
-    const result = await runWithCredentials({ accountCode: 'ACC-MISSING', accessToken: 'tok-missing' }, () =>
-      handlePricingTool('dickerdata_get_price', {})
-    );
+    const result = await handlePricingTool('dickerdata_get_price', {}, { accountCode: 'ACC-MISSING', accessToken: 'tok-missing' });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain('productCodes');
     expect(fetchMock).not.toHaveBeenCalled();
