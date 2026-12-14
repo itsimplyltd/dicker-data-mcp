@@ -38,7 +38,7 @@ describe('handleAccountTool', () => {
     expect(invoiceUrl.pathname).toBe('/api/Account/Invoice');
     expect(invoiceUrl.searchParams.get('request.startDate')).toBe('2026-01-01');
     expect(invoiceUrl.searchParams.get('request.endDate')).toBe('2026-01-31');
-    expect(invoiceUrl.searchParams.get('request.requestHeader.accessKey')).toBe('ak-inv-1');
+    expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer ak-inv-1');
   });
 
   it('dickerdata_get_invoice_details requires a salesOrderNumber', async () => {

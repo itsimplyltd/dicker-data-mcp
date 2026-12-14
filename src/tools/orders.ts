@@ -14,16 +14,34 @@ import type { CreateOrderInput } from '../client.js';
 export const ORDER_TOOLS: Tool[] = [
   {
     name: 'dickerdata_create_order',
-    description: 'Place a new purchase order with Dicker Data for one or more products.',
+    description:
+      'Place a new purchase order with Dicker Data, charged to the account the access token belongs to. customerPORef (sent as Header.OrderNumber), deliveryContact (phone and email) and partShipped are required. Attention and deliveryAddress are required unless shippingMethod is "Collect". Vendor items (e.g. Microsoft, Adobe) may need enduserFields; get the required fields from Dicker\'s GetOrderTemplate. Test against the staging host (DICKERDATA_ENVIRONMENT=staging) first.',
     inputSchema: {
       type: 'object',
       properties: {
-        customerPORef: { type: 'string', description: 'Your own purchase-order reference for this order.' },
+        customerPORef: { type: 'string', description: 'Your purchase-order reference for this order. Required; sent as Header.OrderNumber.' },
         notes: { type: 'string', description: 'Order-level notes.' },
-        deliveryAttention: { type: 'string', description: 'Attention line for delivery.' },
+        branchAccountCode: { type: 'string', description: 'Optional branch account code.' },
+        currencyCode: { type: 'string', description: 'AUD or NZD.' },
+        quoteNumber: { type: 'string', description: 'Optional Dicker Data quote number.' },
+        deliveryContact: {
+          type: 'object',
+          description: 'Delivery contact. phone and email are required.',
+          properties: {
+            phone: { type: 'string' },
+            email: { type: 'string' },
+            firstName: { type: 'string' },
+            lastName: { type: 'string' },
+            mobile: { type: 'string' },
+          },
+          required: ['phone', 'email'],
+        },
+        deliveryAttention: { type: 'string', description: 'Attention line for delivery. Required unless shippingMethod is Collect.' },
+        shippingMethod: { type: 'string', description: 'Shipping method, e.g. "Collect".' },
+        partShipped: { type: 'string', enum: ['Y', 'N'], description: 'Y to allow part shipments, N to hold for a complete order. Required.' },
         deliveryAddress: {
           type: 'object',
-          description: 'Delivery address. Omit to ship to the account default address.',
+          description: 'Delivery address. Required unless shippingMethod is Collect.',
           properties: {
             companyName: { type: 'string' },
             address01: { type: 'string' },
@@ -42,13 +60,15 @@ export const ORDER_TOOLS: Tool[] = [
             properties: {
               partNumber: { type: 'string', description: 'Dicker Data product/part number.' },
               quantity: { type: 'number', description: 'Quantity to order.' },
-              unitPrice: { type: 'string', description: 'Optional price override; omit to use system price.' },
+              unitPrice: { type: 'string', description: 'Optional price; omit to use the system price.' },
+              serialNumbers: { type: 'array', items: { type: 'string' }, description: 'Optional serial numbers.' },
+              enduserFields: { type: 'object', description: 'Vendor-specific end-user fields (see GetOrderTemplate).' },
             },
             required: ['partNumber', 'quantity'],
           },
         },
       },
-      required: ['items'],
+      required: ['customerPORef', 'deliveryContact', 'partShipped', 'items'],
     },
   },
   {
@@ -109,39 +129,9 @@ export async function handleOrderTool(name: string, args: Record<string, unknown
 
   try {
     if (name === 'dickerdata_create_order') {
-      const items = args.items as { partNumber: string; quantity: number; unitPrice?: string }[];
-      if (!Array.isArray(items) || items.length === 0) {
-        return errorResult('items must be a non-empty array of { partNumber, quantity }.');
-      }
-      const deliveryAddress = args.deliveryAddress as Record<string, string> | undefined;
-      const order: CreateOrderInput = {
-        header: {
-          Notes: typeof args.notes === 'string' ? args.notes : undefined,
-        },
-        delivery: deliveryAddress
-          ? {
-              Attention: typeof args.deliveryAttention === 'string' ? args.deliveryAttention : undefined,
-              DeliveryAddress: {
-                CompanyName: deliveryAddress.companyName,
-                Address01: deliveryAddress.address01,
-                Address02: deliveryAddress.address02,
-                Suburb: deliveryAddress.suburb,
-                State: deliveryAddress.state,
-                Postcode: deliveryAddress.postcode,
-                Country: deliveryAddress.country,
-              },
-            }
-          : undefined,
-        items: items.map((item) => ({
-          Product: {
-            PartNumber: item.partNumber,
-            Quantity: String(item.quantity),
-            UnitPrice: item.unitPrice,
-            UseSystemPrice: item.unitPrice ? 'false' : 'true',
-          },
-        })),
-      };
-      const result = await createOrder(creds!, order);
+      const built = buildCreateOrder(args);
+      if (typeof built === 'string') return errorResult(built);
+      const result = await createOrder(creds!, built);
       return textResult(result);
     }
 
@@ -182,4 +172,87 @@ export async function handleOrderTool(name: string, args: Record<string, unknown
   } catch (err) {
     return errorResult((err as Error).message);
   }
+}
+
+interface OrderToolItem {
+  partNumber: string;
+  quantity: number;
+  unitPrice?: string;
+  serialNumbers?: string[];
+  enduserFields?: Record<string, unknown>;
+}
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+/**
+ * Maps tool arguments to Dicker's OrderIn shape (Header / Delivery / Items[].Product)
+ * and enforces the fields Dicker documents as mandatory. Returns an error message
+ * string instead of an order when something required is missing.
+ */
+export function buildCreateOrder(args: Record<string, unknown>): CreateOrderInput | string {
+  const items = args.items as OrderToolItem[] | undefined;
+  if (!Array.isArray(items) || items.length === 0) {
+    return 'items must be a non-empty array of { partNumber, quantity }.';
+  }
+  const orderNumber = str(args.customerPORef);
+  if (!orderNumber) return 'customerPORef is required (Dicker Header.OrderNumber).';
+
+  const contact = (args.deliveryContact ?? {}) as Record<string, unknown>;
+  const phone = str(contact.phone);
+  const email = str(contact.email);
+  if (!phone || !email) return 'deliveryContact.phone and deliveryContact.email are required.';
+
+  const partShipped = str(args.partShipped)?.toUpperCase();
+  if (partShipped !== 'Y' && partShipped !== 'N') return 'partShipped is required and must be "Y" or "N".';
+
+  const shippingMethod = str(args.shippingMethod);
+  const collect = shippingMethod?.toLowerCase() === 'collect';
+  const attention = str(args.deliveryAttention);
+  const addr = args.deliveryAddress as Record<string, string> | undefined;
+  if (!collect && (!attention || !addr)) {
+    return 'deliveryAttention and deliveryAddress are required unless shippingMethod is "Collect".';
+  }
+
+  return {
+    header: {
+      OrderNumber: orderNumber,
+      Notes: str(args.notes),
+      BranchAccountCode: str(args.branchAccountCode),
+      CurrencyCode: str(args.currencyCode),
+      QuoteNumber: str(args.quoteNumber),
+    },
+    delivery: {
+      DeliveryContact: {
+        Phone: phone,
+        Email: email,
+        FirstName: str(contact.firstName),
+        LastName: str(contact.lastName),
+        Mobile: str(contact.mobile),
+      },
+      Attention: attention,
+      DeliveryAddress: addr
+        ? {
+            CompanyName: addr.companyName,
+            Address01: addr.address01,
+            Address02: addr.address02,
+            Suburb: addr.suburb,
+            State: addr.state,
+            Postcode: addr.postcode,
+            Country: addr.country,
+          }
+        : undefined,
+      PartShipped: partShipped,
+      ShippingMethod: shippingMethod,
+    },
+    items: items.map((item) => ({
+      Product: {
+        PartNumber: item.partNumber,
+        Quantity: String(item.quantity),
+        UnitPrice: item.unitPrice,
+        UnitOfMeasure: 'EACH',
+        SerialNumbers: item.serialNumbers,
+      },
+      EnduserFields: item.enduserFields,
+    })),
+  };
 }

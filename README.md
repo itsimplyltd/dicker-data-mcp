@@ -6,7 +6,16 @@ MCP server for [Dicker Data](https://www.dickerdata.com.au/)'s B2B partner/resel
 
 Dicker Data does not offer self-serve API signup. Request access from `integration.support@dickerdata.com.au` or `services.sales@dickerdata.com.au` to receive a long-lived `AccountCode` + `AccessToken` pair.
 
-Every real API call additionally requires a short-lived `AccessKey`, obtained by exchanging the `AccountCode`/`AccessToken` via `POST /api/AccessKeyRequest`. This server handles that exchange (and its refresh, on expiry) internally - callers only ever need to supply the long-lived credentials.
+### How a call is authenticated
+
+1. The long-lived `AccessToken` and `AccountCode` are exchanged for an AccessKey with `POST {base}/api/AccessKeyRequest` (body `{TransactionID, AccessToken, AccountCode}`; response `{AccessKey, ExpireDateTime, Status: GRANTED|DENIED, Message}`).
+2. Every API call then sends `Authorization: Bearer <AccessKey>`, a unique `DD-TransactionID`, `DD-ApiVersion` (default `1.0`, the only documented value), and JSON `Content-Type`/`Accept`. The token and key are never put in URLs or bodies.
+
+The AccessKey is cached in memory per account code and SHA-256 of the token (the raw token is never a cache key), for as long as `ExpireDateTime` says (it carries an AEST offset; Dicker's docs say 24 hours but their sample shows 1 hour, so the response is trusted). It is refreshed when within 5 minutes of expiry, and concurrent callers share a single in-flight key request. If Dicker answers an API call with 401, the key is dropped, a new one fetched and the call retried once. A DENIED or failed exchange becomes a tool error carrying Dicker's `Message`, never the token.
+
+**Rate limit:** Dicker allows 1600 requests per day per partner (2/second, 20/minute, 180/hour). Key requests count, which is why keys are cached. Your account manager can raise the limit.
+
+**Hosts:** production is `https://b2b-api.dickerdata.com.au` (default) and staging is `https://b2b-api-test.dickerdata.com.au`. Set `DICKERDATA_ENVIRONMENT=staging` to select staging, or `DICKERDATA_BASE_URL` (https only) to point anywhere else. Dicker issues separate production and test tokens, so the token must match the host. Use staging to try `dickerdata_create_order` without placing a real order. These are process settings, not per-request, so in gateway mode they apply to every tenant of that process.
 
 ## Configuration
 
@@ -16,6 +25,9 @@ Copy [`.env.example`](.env.example) and set the variables below.
 |---|---|---|
 | `DICKERDATA_ACCOUNT_CODE` | For stdio and `AUTH_MODE=env` | Long-lived account code issued by Dicker Data. Gateway mode does not read this. |
 | `DICKERDATA_ACCESS_TOKEN` | For stdio and `AUTH_MODE=env` | Long-lived access token issued by Dicker Data. Gateway mode does not read this. |
+| `DICKERDATA_ENVIRONMENT` | No | `production` (default) or `staging`. Selects the API host. |
+| `DICKERDATA_BASE_URL` | No | Full API base URL (https). Overrides `DICKERDATA_ENVIRONMENT`. |
+| `DICKERDATA_API_VERSION` | No | Value of the `DD-ApiVersion` header. Defaults to `1.0`. |
 | `MCP_TRANSPORT` | No | `stdio` (default) or `http`. |
 | `AUTH_MODE` | No | `gateway` (Docker image and Compose default) or `env`. Gateway mode requires `X-DickerData-Account-Code` and `X-DickerData-Access-Token` on each `/mcp` request and never falls back to `DICKERDATA_*`. `env` uses those variables after S2S auth succeeds. |
 | `CONDUIT_S2S_SECRET` | Yes for HTTP | Service-to-service secret. The HTTP server logs an error and exits non-zero when this is empty or a known placeholder. Compose will not start without it. Never commit a real value. |
@@ -49,10 +61,10 @@ These limits address CVE-2026-111768 / GHSA-46jr-4wx8-v453 (memory exhaustion du
 
 ### Pricing
 - `dickerdata_get_pricing` - PricingRequest price-list (datafeed) pricing + stock-on-hand for one or more product codes. May lag your live account price and stock; dimensions may be null.
-- `dickerdata_get_price` - PricingRequest price-list (datafeed) pricing + stock for a single product code. Same feed as `dickerdata_get_pricing`, may lag your live account price and stock; no quantity-based pricing.
+- `dickerdata_get_price` - live account price and stock via `POST /api/Dickerdata/GetPrice`, for up to 500 part numbers per call (`productCodes`, or a single `productCode`). More than 500 is rejected with a tool error rather than split into several calls, because every call counts against the 1600/day limit.
 
 ### Orders
-- `dickerdata_create_order` - place a purchase order.
+- `dickerdata_create_order` - place a purchase order, charged to the account the token belongs to. Required: `customerPORef` (sent as `Header.OrderNumber`), `deliveryContact` (`phone`, `email`), `partShipped` (`Y`/`N`), and `deliveryAttention` plus `deliveryAddress` unless `shippingMethod` is `Collect`. Optional: `currencyCode`, `branchAccountCode`, `quoteNumber`, and per item `serialNumbers` and `enduserFields` (vendor-specific; get the required set from Dicker's GetOrderTemplate).
 - `dickerdata_get_order_details` - look up a single order.
 - `dickerdata_list_orders` - list orders matching account code / order / backorder / PO number.
 - `dickerdata_get_order_serials` - shipped serial numbers for an order.
@@ -61,10 +73,6 @@ These limits address CVE-2026-111768 / GHSA-46jr-4wx8-v453 (memory exhaustion du
 ### Account
 - `dickerdata_list_invoices` - invoices within a date range.
 - `dickerdata_get_invoice_details` - line-item detail for a sales order/invoice.
-
-## Known issues
-
-WYREAI-592: Dicker Data's POST `/api/DickerData/GetPrice` requires an undocumented HTTP Authorization header, so `dickerdata_get_price` uses GET `/api/PricingRequest` instead (a price-list feed that may lag the live account price and stock; no quantity-based pricing). The live endpoint is not used until the Authorization scheme is known. `dickerdata_create_order` may hit the same "Missing Request Header/Authorization" 401 until Dicker confirms the auth scheme.
 
 ## Scope
 
