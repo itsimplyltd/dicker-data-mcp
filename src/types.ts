@@ -79,6 +79,8 @@ export interface OrderProduct {
 
 export interface OrderItem {
   Product: OrderProduct;
+  /** Vendor-specific end-user fields; the required set comes from Dicker's GetOrderTemplate. */
+  EnduserFields?: Record<string, unknown>;
   Notes?: string;
 }
 
