@@ -1,0 +1,80 @@
+# IT Simply scheduled dependency audit. Runs daily at 17:00 UTC (05:00/06:00 NZ) so a failure
+# reaches the 06:47 NZ digest. A failed scheduled run emails the repo admins by GitHub's default
+# notification behaviour; no other notification is wired up on purpose.
+#
+# IMAGE SCAN (image-scan job). A second, independent job builds the repo's
+# Dockerfile and runs Trivy over the image's base OS packages (HIGH and
+# CRITICAL, fixed-only). npm dependencies are NOT scanned here: they stay with
+# the audit gate above and its reviewed exceptions, hence --pkg-types os. The
+# two jobs have no `needs` so a red audit never hides a red scan or vice versa.
+# If the scan goes red: update the base image, or add a reviewed .trivyignore
+# entry at the repo root with a reason and a date.
+#
+# Trivy runs as a container pinned by digest (v0.76.0, the newest release at
+# least two weeks old when this was added), NOT via aquasecurity/trivy-action:
+# that action's tags were hijacked in the March 2026 supply-chain attack, and
+# Trivy v0.69.4 was a malicious release. Do not move to the action or to
+# 0.69.4-0.69.6. Bump the digest deliberately, not through a floating tag.
+#   ghcr.io/aquasecurity/trivy  v0.76.0  sha256:2416d1f74045b57274df1a340eee6b510cacd73c66a6ccb8da092b117eb7d222
+#
+# Actions pinned by full commit SHA:
+#   actions/checkout    v7.0.1  3d3c42e5aac5ba805825da76410c181273ba90b1
+#   actions/setup-node  v7.0.0  820762786026740c76f36085b0efc47a31fe5020
+#   docker/setup-buildx-action  v4.3.0  37fe631027851001ddb9b187196cc803df7f5f0e
+#   docker/build-push-action    v7.3.0  53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
+
+name: ITSL scheduled audit
+
+on:
+  schedule:
+    - cron: '0 17 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  scheduled-audit:
+    name: scheduled-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+      - name: npm ci
+        run: npm ci --ignore-scripts
+      - name: npm audit (runtime deps, moderate and above)
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: npm audit signatures
+        run: npm audit signatures
+
+  image-scan:
+    name: image-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build image (not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: false
+          load: true
+          provenance: false
+          tags: itsl-image-scan:scheduled
+      - name: Trivy (base image OS packages, HIGH and CRITICAL, fixed only)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            ghcr.io/aquasecurity/trivy@sha256:2416d1f74045b57274df1a340eee6b510cacd73c66a6ccb8da092b117eb7d222 \
+            image --scanners vuln --pkg-types os \
+            --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 --no-progress \
+            itsl-image-scan:scheduled
