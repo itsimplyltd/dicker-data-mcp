@@ -8,7 +8,8 @@ import { request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { canonicalV3 } from '../itsl/s2s-v3.js';
 
-export const TEST_SECRET = 'test-secret-0123456789abcdef0123456789abcdef';
+// Generated per process so no secret-shaped literal lives in the repo.
+export const TEST_SECRET = randomBytes(32).toString('hex');
 export const FAKE_ACCOUNT = '000000';
 export const FAKE_TOKEN = 'fake-token-not-real';
 
