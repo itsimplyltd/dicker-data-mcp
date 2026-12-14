@@ -1,27 +1,47 @@
+# Release: semantic-release on main, only after the ITSL gate has passed on that push.
+# Split out of the old ci.yml when its test job moved into itsl-gate.yml (the gate
+# is now the single required check). workflow_run keeps the old "release needs test"
+# ordering without making release part of the gate.
+# Actions pinned by full commit SHA:
+#   actions/checkout    v7.0.1  3d3c42e5aac5ba805825da76410c181273ba90b1
+#   actions/setup-node  v7.1.0  949feb2413d6458794dcd2491c4babbbce0c15c1
+
 name: Release
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_run:
+    workflows: ['ITSL gate']
+    types: [completed]
     branches: [main]
 
-# Thin caller for the canonical reusable release pipeline. The build ->
-# semantic-release -> Docker -> MCP Registry -> security chain lives in
-# WYRE-AI/reusable-workflows so every *-mcp repo stays in lockstep instead
-# of drifting per-repo. PR-time lint/test gating is test.yml's concern; this
-# workflow only runs the release path.
+permissions:
+  contents: read
+
 jobs:
   release:
+    name: Release
+    runs-on: ubuntu-latest
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     permissions:
       contents: write
       issues: write
       pull-requests: write
-      packages: write
-      id-token: write
-      security-events: write
-    uses: WYRE-AI/reusable-workflows/.github/workflows/mcp-server-release.yml@2b0b056bd7544937e5cbd56cf2e1ff8a180a411f
-    with:
-      server-name: dicker-data-mcp
-      image-name: ghcr.io/wyre-ai/dicker-data-mcp
-    secrets: inherit
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+          cache: npm
+
+      - run: npm ci
+
+      - name: semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx semantic-release
