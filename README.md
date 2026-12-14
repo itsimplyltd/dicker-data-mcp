@@ -31,9 +31,12 @@ Copy [`.env.example`](.env.example) and set the variables below.
 | `MCP_TRANSPORT` | No | `stdio` (default) or `http`. |
 | `AUTH_MODE` | No | HTTP only. `gateway` (default; also the Docker image and Compose setting) or `env`. Gateway mode requires `X-DickerData-Account-Code` and `X-DickerData-Access-Token` on each `/mcp` request and never falls back to `DICKERDATA_*`. `env` uses those variables after S2S auth succeeds. |
 | `DICKER_ENABLE_ORDERS` | No | Set to `true` to register `dickerdata_create_order`, which places REAL orders charged to the account. Off by default: the tool is not listed and cannot be called. In gateway mode the request must also be S2S v3 with write tier (see below). |
+| `DICKER_MAX_ORDER_VALUE` | When orders are enabled | Per-order value ceiling, a positive decimal in the order currency. There is no default: with `DICKER_ENABLE_ORDERS=true` and this unset (or invalid), `dickerdata_create_order` is not registered. Order value is computed from the per-line `unitPrice` x quantity; an order with any line missing a price is refused. |
+| `DICKER_MAX_ORDER_LINES` | No | Maximum lines per order. Default `20`. |
+| `DICKER_MAX_LINE_QUANTITY` | No | Maximum quantity on one line. Default `50`. |
 | `ITSL_S2S_MIN_VERSION` | No | Raises the minimum S2S version. The floor is 3 and is fixed in code, so this can only tighten; an invalid value counts as 3. The effective minimum is logged at boot. |
 | `CONDUIT_S2S_SECRET` | Yes for HTTP | Service-to-service secret. The HTTP server logs an error and exits non-zero when this is empty or a known placeholder. Compose will not start without it. Never commit a real value. |
-| `MCP_ALLOW_INSECURE_DEV` | No | Set to exactly `1` only for local development to start HTTP without `CONDUIT_S2S_SECRET`. The process logs a warning, does not enforce `X-Gateway-S2S`, and binds `127.0.0.1` only. A non-loopback `MCP_HTTP_HOST` is overridden and logged. A placeholder secret still refuses to start. |
+| `MCP_ALLOW_INSECURE_DEV` | No | Set to exactly `1` only for local development to start HTTP without `CONDUIT_S2S_SECRET`. The server refuses to start if it is set while `AUTH_MODE` is `gateway` (the HTTP default), `NODE_ENV=production`, or `DICKER_ENABLE_ORDERS=true`, whether or not a secret is set. The process logs a warning, does not enforce `X-Gateway-S2S`, and binds `127.0.0.1` only. A non-loopback `MCP_HTTP_HOST` is overridden and logged. A placeholder secret still refuses to start. |
 | `MCP_HTTP_HOST` | No | Bind address when a secret is configured. Unset means `0.0.0.0`. The container image sets `0.0.0.0`. Ignored in favor of `127.0.0.1` when the insecure-dev bypass is on. |
 | `MCP_HTTP_PORT` | No | HTTP port. Defaults to `8080`. |
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn`, or `error`. |
@@ -87,10 +90,12 @@ These limits address CVE-2026-111768 / GHSA-46jr-4wx8-v453 (memory exhaustion du
 
 ### Read and write tools
 
-Only `dickerdata_create_order` writes (it places a real order). The other seven tools are read-only. `dickerdata_create_order` is registered only when `DICKER_ENABLE_ORDERS=true` and:
+Only `dickerdata_create_order` writes (it places a real order). The other seven tools are read-only. `dickerdata_create_order` is registered only when `DICKER_ENABLE_ORDERS=true` and `DICKER_MAX_ORDER_VALUE` is set, and:
 
-- in gateway mode, the request is S2S v3 and carries `X-Mcp-Tier: write`. Any other request, including one with no tier header, gets the read tools only; the write tool is neither listed nor callable.
-- in stdio and `AUTH_MODE=env` (single-tenant processes the operator starts themselves), the flag alone decides.
+- over HTTP, in any `AUTH_MODE`, the request is S2S v3 and carries `X-Mcp-Tier: write`. Any other request, including one with no tier header, gets the read tools only; the write tool is neither listed nor callable.
+- over stdio (a single-tenant process the operator starts themselves), the flag and ceiling alone decide.
+
+Order input is validated strictly: a non-empty item list of at most `DICKER_MAX_ORDER_LINES` (default 20) lines, every line with a non-empty part number, a whole-number quantity of at least 1 and at most `DICKER_MAX_LINE_QUANTITY` (default 50), and a positive decimal `unitPrice`. The total (price x quantity, summed) must not exceed `DICKER_MAX_ORDER_VALUE`. Anything else is refused before Dicker is called.
 
 Test orders against staging (`DICKERDATA_ENVIRONMENT=staging`) first.
 

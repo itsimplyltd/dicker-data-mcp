@@ -76,14 +76,46 @@ export function ordersFlagEnabled(env: NodeJS.ProcessEnv = process.env): boolean
   return (env.DICKER_ENABLE_ORDERS ?? '').trim().toLowerCase() === 'true';
 }
 
+/** Conservative defaults for order placement; both are configurable. */
+export const DEFAULT_MAX_ORDER_LINES = 20;
+export const DEFAULT_MAX_LINE_QUANTITY = 50;
+
+export interface OrderLimits {
+  maxLines: number;
+  maxLineQuantity: number;
+  /** Per-order value ceiling (DICKER_MAX_ORDER_VALUE). Undefined means not configured. */
+  maxOrderValue?: number;
+}
+
+function positiveInt(raw: string | undefined, fallback: number): number {
+  const n = Number((raw ?? '').trim());
+  return Number.isInteger(n) && n >= 1 ? n : fallback;
+}
+
+/** Order caps from the environment. An invalid or non-positive value counts as unset / the default. */
+export function orderLimits(env: NodeJS.ProcessEnv = process.env): OrderLimits {
+  const rawMax = (env.DICKER_MAX_ORDER_VALUE ?? '').trim();
+  const max = /^\d+(\.\d+)?$/.test(rawMax) ? Number(rawMax) : NaN;
+  return {
+    maxLines: positiveInt(env.DICKER_MAX_ORDER_LINES, DEFAULT_MAX_ORDER_LINES),
+    maxLineQuantity: positiveInt(env.DICKER_MAX_LINE_QUANTITY, DEFAULT_MAX_LINE_QUANTITY),
+    maxOrderValue: Number.isFinite(max) && max > 0 ? max : undefined,
+  };
+}
+
+/** Flag on AND a value ceiling configured. Without the ceiling the tool is never registered. */
+export function ordersConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return ordersFlagEnabled(env) && orderLimits(env).maxOrderValue !== undefined;
+}
+
 /**
  * Whether this request may see and call the write tools.
  *
- *  - The operator flag must be on in every mode. Default is read-only.
- *  - gateway: the request must also have verified as S2S v3 AND carry tier
- *    `write` on its (signed) headers. Anything else is read.
- *  - stdio / env: a single-tenant process the operator started themselves, so
- *    the flag alone decides.
+ *  - DICKER_ENABLE_ORDERS=true and DICKER_MAX_ORDER_VALUE set, in every mode.
+ *  - Over HTTP (gateway or env mode) the request must also have verified as S2S
+ *    v3 AND carry tier `write` on its signed headers. Anything else is read.
+ *  - stdio is a single-tenant process the operator started themselves, so the
+ *    configuration alone decides.
  */
 export function writeToolsAllowed(args: {
   mode: AuthMode;
@@ -91,8 +123,8 @@ export function writeToolsAllowed(args: {
   s2sVersion: number | undefined;
   env?: NodeJS.ProcessEnv;
 }): boolean {
-  if (!ordersFlagEnabled(args.env)) return false;
-  if (args.mode !== 'gateway') return true;
+  if (!ordersConfigured(args.env)) return false;
+  if (args.mode === 'stdio') return true;
   return args.s2sVersion === 3 && args.tier === 'write';
 }
 

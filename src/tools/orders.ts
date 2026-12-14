@@ -10,12 +10,13 @@ import type { DickerDataCredentials } from '../types.js';
 import type { CallToolResult } from './types.js';
 import { errorResult, requireCredentials, textResult } from './shared.js';
 import type { CreateOrderInput } from '../client.js';
+import { orderLimits, type OrderLimits } from '../context.js';
 
 export const ORDER_TOOLS: Tool[] = [
   {
     name: 'dickerdata_create_order',
     description:
-      'Place a new purchase order with Dicker Data, charged to the account the access token belongs to. customerPORef (sent as Header.OrderNumber), deliveryContact (phone and email) and partShipped are required. Attention and deliveryAddress are required unless shippingMethod is "Collect". Vendor items (e.g. Microsoft, Adobe) may need enduserFields; get the required fields from Dicker\'s GetOrderTemplate. Test against the staging host (DICKERDATA_ENVIRONMENT=staging) first.',
+      'Place a new purchase order with Dicker Data, charged to the account the access token belongs to. customerPORef (sent as Header.OrderNumber), deliveryContact (phone and email) and partShipped are required. Attention and deliveryAddress are required unless shippingMethod is "Collect". Vendor items (e.g. Microsoft, Adobe) may need enduserFields; get the required fields from Dicker\'s GetOrderTemplate. Every line needs an integer quantity of at least 1 and a numeric unitPrice, so the order value can be checked against the operator ceiling; the order is refused if it exceeds the configured line, quantity or value caps. Test against the staging host (DICKERDATA_ENVIRONMENT=staging) first.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -54,17 +55,18 @@ export const ORDER_TOOLS: Tool[] = [
         },
         items: {
           type: 'array',
-          description: 'Products to order.',
+          description: 'Products to order. At least one line; capped (DICKER_MAX_ORDER_LINES).',
+          minItems: 1,
           items: {
             type: 'object',
             properties: {
               partNumber: { type: 'string', description: 'Dicker Data product/part number.' },
-              quantity: { type: 'number', description: 'Quantity to order.' },
-              unitPrice: { type: 'string', description: 'Optional price; omit to use the system price.' },
+              quantity: { type: 'integer', minimum: 1, description: 'Whole units to order (capped per line by DICKER_MAX_LINE_QUANTITY).' },
+              unitPrice: { type: 'string', description: 'Required unit price as a plain decimal, e.g. "99.50". Used to check the order value ceiling.' },
               serialNumbers: { type: 'array', items: { type: 'string' }, description: 'Optional serial numbers.' },
               enduserFields: { type: 'object', description: 'Vendor-specific end-user fields (see GetOrderTemplate).' },
             },
-            required: ['partNumber', 'quantity'],
+            required: ['partNumber', 'quantity', 'unitPrice'],
           },
         },
       },
@@ -180,22 +182,70 @@ export async function handleOrderTool(
 interface OrderToolItem {
   partNumber: string;
   quantity: number;
-  unitPrice?: string;
+  unitPrice: string;
   serialNumbers?: string[];
   enduserFields?: Record<string, unknown>;
 }
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Plain decimal string or finite positive number, as cents; undefined if it is neither. */
+function priceInCents(v: unknown): number | undefined {
+  if (typeof v === 'string' && /^\d+(\.\d{1,4})?$/.test(v.trim())) {
+    const n = Number(v.trim());
+    return n > 0 ? Math.round(n * 100) : undefined;
+  }
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return Math.round(v * 100);
+  return undefined;
+}
 
 /**
  * Maps tool arguments to Dicker's OrderIn shape (Header / Delivery / Items[].Product)
- * and enforces the fields Dicker documents as mandatory. Returns an error message
- * string instead of an order when something required is missing.
+ * and enforces the fields Dicker documents as mandatory, plus our own limits: strict
+ * types, a capped line count, whole-number quantities within a per-line cap, a price
+ * on every line, and a total within DICKER_MAX_ORDER_VALUE. Returns an error message
+ * string instead of an order when anything fails, so nothing is sent to Dicker.
  */
-export function buildCreateOrder(args: Record<string, unknown>): CreateOrderInput | string {
-  const items = args.items as OrderToolItem[] | undefined;
-  if (!Array.isArray(items) || items.length === 0) {
-    return 'items must be a non-empty array of { partNumber, quantity }.';
+export function buildCreateOrder(
+  args: Record<string, unknown>,
+  limits: OrderLimits = orderLimits()
+): CreateOrderInput | string {
+  if (limits.maxOrderValue === undefined) return 'Order placement is not configured: DICKER_MAX_ORDER_VALUE is not set.';
+  const rawItems = args.items;
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return 'items must be a non-empty array of { partNumber, quantity, unitPrice }.';
+  }
+  if (rawItems.length > limits.maxLines) {
+    return `items has ${rawItems.length} lines; the maximum is ${limits.maxLines}.`;
+  }
+  const items: OrderToolItem[] = [];
+  let totalCents = 0;
+  for (const [i, raw] of rawItems.entries()) {
+    const n = i + 1;
+    if (!isRecord(raw)) return `items[${n}] must be an object.`;
+    const partNumber = str(raw.partNumber);
+    if (!partNumber) return `items[${n}].partNumber must be a non-empty string.`;
+    const q = raw.quantity;
+    if (typeof q !== 'number' || !Number.isInteger(q) || q < 1) return `items[${n}].quantity must be a whole number of at least 1.`;
+    if (q > limits.maxLineQuantity) return `items[${n}].quantity ${q} exceeds the per-line maximum of ${limits.maxLineQuantity}.`;
+    const cents = priceInCents(raw.unitPrice);
+    if (cents === undefined) return `items[${n}].unitPrice is required as a positive decimal so the order value can be checked.`;
+    if (raw.serialNumbers !== undefined && !(Array.isArray(raw.serialNumbers) && raw.serialNumbers.every((x) => typeof x === 'string'))) {
+      return `items[${n}].serialNumbers must be an array of strings.`;
+    }
+    if (raw.enduserFields !== undefined && !isRecord(raw.enduserFields)) return `items[${n}].enduserFields must be an object.`;
+    totalCents += cents * q;
+    items.push({
+      partNumber,
+      quantity: q,
+      unitPrice: typeof raw.unitPrice === 'string' ? raw.unitPrice.trim() : String(raw.unitPrice),
+      serialNumbers: raw.serialNumbers as string[] | undefined,
+      enduserFields: raw.enduserFields as Record<string, unknown> | undefined,
+    });
+  }
+  if (totalCents > limits.maxOrderValue * 100) {
+    return `Order value ${(totalCents / 100).toFixed(2)} exceeds the configured ceiling of ${limits.maxOrderValue}.`;
   }
   const orderNumber = str(args.customerPORef);
   if (!orderNumber) return 'customerPORef is required (Dicker Header.OrderNumber).';

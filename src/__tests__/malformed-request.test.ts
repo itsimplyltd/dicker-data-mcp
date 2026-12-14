@@ -33,7 +33,9 @@ beforeAll(async () => {
   process.env.MCP_HTTP_HOST = '127.0.0.1';
   process.env.MCP_ALLOW_INSECURE_DEV = '1';
   delete process.env.CONDUIT_S2S_SECRET;
-  delete process.env.AUTH_MODE;
+  process.env.AUTH_MODE = 'env';
+  delete process.env.NODE_ENV;
+  delete process.env.DICKER_ENABLE_ORDERS;
   server = (await startHttpServer()) as Server;
 });
 

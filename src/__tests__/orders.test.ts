@@ -10,7 +10,7 @@ const validArgs = {
   deliveryAttention: 'Receiving',
   deliveryAddress: { companyName: 'Example Ltd', address01: '1 Test St', suburb: 'Testville', state: 'NSW', postcode: '2000' },
   partShipped: 'N',
-  items: [{ partNumber: 'ABC123', quantity: 2 }],
+  items: [{ partNumber: 'ABC123', quantity: 2, unitPrice: '10.00' }],
 };
 
 describe('handleOrderTool', () => {
@@ -20,10 +20,12 @@ describe('handleOrderTool', () => {
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockReset();
     clearAccessKeyCache();
+    vi.stubEnv('DICKER_MAX_ORDER_VALUE', '1000');
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it('dickerdata_create_order sends OrderIn with Dicker field names and Bearer auth', async () => {
@@ -48,7 +50,7 @@ describe('handleOrderTool', () => {
     expect(body.OrderIn.Delivery.PartShipped).toBe('N');
     expect(body.OrderIn.Delivery.DeliveryAddress.Address01).toBe('1 Test St');
     expect(body.OrderIn.Items).toEqual([
-      { Product: { PartNumber: 'ABC123', Quantity: '2', UnitOfMeasure: 'EACH' } },
+      { Product: { PartNumber: 'ABC123', Quantity: '2', UnitPrice: '10.00', UnitOfMeasure: 'EACH' } },
     ]);
   });
 
@@ -65,6 +67,20 @@ describe('handleOrderTool', () => {
 
   it.each([
     ['no items', { ...validArgs, items: [] }, /items/],
+    ['items not an array', { ...validArgs, items: 'ABC' }, /items/],
+    ['item not an object', { ...validArgs, items: ['ABC'] }, /items\[1\]/],
+    ['empty part number', { ...validArgs, items: [{ partNumber: ' ', quantity: 1, unitPrice: '1' }] }, /partNumber/],
+    ['string quantity', { ...validArgs, items: [{ partNumber: 'P', quantity: '2', unitPrice: '1' }] }, /quantity/],
+    ['fractional quantity', { ...validArgs, items: [{ partNumber: 'P', quantity: 1.5, unitPrice: '1' }] }, /quantity/],
+    ['zero quantity', { ...validArgs, items: [{ partNumber: 'P', quantity: 0, unitPrice: '1' }] }, /quantity/],
+    ['negative quantity', { ...validArgs, items: [{ partNumber: 'P', quantity: -1, unitPrice: '1' }] }, /quantity/],
+    ['quantity over the per-line cap', { ...validArgs, items: [{ partNumber: 'P', quantity: 51, unitPrice: '1' }] }, /per-line maximum of 50/],
+    ['missing price', { ...validArgs, items: [{ partNumber: 'P', quantity: 1 }] }, /unitPrice/],
+    ['non-numeric price', { ...validArgs, items: [{ partNumber: 'P', quantity: 1, unitPrice: 'free' }] }, /unitPrice/],
+    ['zero price', { ...validArgs, items: [{ partNumber: 'P', quantity: 1, unitPrice: '0' }] }, /unitPrice/],
+    ['too many lines', { ...validArgs, items: Array.from({ length: 21 }, (_, i) => ({ partNumber: 'P' + i, quantity: 1, unitPrice: '1' })) }, /maximum is 20/],
+    ['order over the value ceiling', { ...validArgs, items: [{ partNumber: 'P', quantity: 11, unitPrice: '100.00' }] }, /exceeds the configured ceiling/],
+    ['bad serialNumbers', { ...validArgs, items: [{ partNumber: 'P', quantity: 1, unitPrice: '1', serialNumbers: [1] }] }, /serialNumbers/],
     ['no customerPORef', { ...validArgs, customerPORef: '' }, /customerPORef/],
     ['no contact email', { ...validArgs, deliveryContact: { phone: '1' } }, /deliveryContact/],
     ['bad partShipped', { ...validArgs, partShipped: 'maybe' }, /partShipped/],
@@ -75,6 +91,24 @@ describe('handleOrderTool', () => {
     const result = await handleOrderTool('dickerdata_create_order', args, creds);
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(pattern);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts an order exactly at the ceiling and at the caps', () => {
+    const atCeiling = buildCreateOrder({ ...validArgs, items: [{ partNumber: 'P', quantity: 10, unitPrice: '100.00' }] });
+    expect(typeof atCeiling).toBe('object');
+    const atCaps = buildCreateOrder(
+      { ...validArgs, items: Array.from({ length: 3 }, (_, i) => ({ partNumber: 'P' + i, quantity: 2, unitPrice: '1' })) },
+      { maxLines: 3, maxLineQuantity: 2, maxOrderValue: 6 }
+    );
+    expect(typeof atCaps).toBe('object');
+  });
+
+  it('refuses every order when DICKER_MAX_ORDER_VALUE is unset, without calling the vendor', async () => {
+    vi.stubEnv('DICKER_MAX_ORDER_VALUE', '');
+    const result = await handleOrderTool('dickerdata_create_order', validArgs, { accountCode: '000000', accessToken: 'fake' });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/DICKER_MAX_ORDER_VALUE/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

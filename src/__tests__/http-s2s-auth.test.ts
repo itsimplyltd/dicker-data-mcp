@@ -33,6 +33,8 @@ const ENV_KEYS = [
   'MCP_TRANSPORT',
   'ITSL_S2S_MIN_VERSION',
   'DICKER_ENABLE_ORDERS',
+  'NODE_ENV',
+  'DICKER_MAX_ORDER_VALUE',
 ] as const;
 
 const savedEnv = new Map<string, string | undefined>();
@@ -167,6 +169,8 @@ beforeEach(() => {
   delete process.env.MCP_TRANSPORT;
   delete process.env.ITSL_S2S_MIN_VERSION;
   delete process.env.DICKER_ENABLE_ORDERS;
+  delete process.env.DICKER_MAX_ORDER_VALUE;
+  delete process.env.NODE_ENV;
 });
 
 afterEach(async () => {
@@ -242,6 +246,7 @@ describe('HTTP startup', () => {
   it('refuses a placeholder even when MCP_ALLOW_INSECURE_DEV=1', async () => {
     process.env.CONDUIT_S2S_SECRET = 'changeme';
     process.env.MCP_ALLOW_INSECURE_DEV = '1';
+    process.env.AUTH_MODE = 'env';
     const logs = captureStderr();
     const exitSpy = mockExit();
 
@@ -260,6 +265,7 @@ describe('HTTP startup', () => {
 
   it('allows startup with a warning when MCP_ALLOW_INSECURE_DEV=1 and binds 127.0.0.1', async () => {
     process.env.MCP_ALLOW_INSECURE_DEV = '1';
+    process.env.AUTH_MODE = 'env';
     delete process.env.MCP_HTTP_HOST;
     const logs = captureStderr();
     const exitSpy = mockExit();
@@ -284,6 +290,7 @@ describe('HTTP startup', () => {
     'overrides non-loopback MCP_HTTP_HOST=%s when the dev bypass is on',
     async (host) => {
       process.env.MCP_ALLOW_INSECURE_DEV = '1';
+      process.env.AUTH_MODE = 'env';
       process.env.MCP_HTTP_HOST = host;
       const logs = captureStderr();
       const exitSpy = mockExit();
@@ -304,6 +311,7 @@ describe('HTTP startup', () => {
 
   it('forces 127.0.0.1 when the dev bypass host is localhost', async () => {
     process.env.MCP_ALLOW_INSECURE_DEV = '1';
+    process.env.AUTH_MODE = 'env';
     process.env.MCP_HTTP_HOST = 'localhost';
     const logs = captureStderr();
 
@@ -337,6 +345,58 @@ describe('HTTP startup', () => {
     process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
     const server = await listen();
     expect(server.address).toBe('0.0.0.0');
+  });
+});
+
+describe('MCP_ALLOW_INSECURE_DEV is refused in anything that looks like a deployment', () => {
+  const cases: Array<[string, Record<string, string>, string]> = [
+    ['AUTH_MODE=gateway', { AUTH_MODE: 'gateway' }, 'AUTH_MODE is gateway'],
+    ['AUTH_MODE unset (gateway is the default)', {}, 'AUTH_MODE is gateway'],
+    ['NODE_ENV=production', { AUTH_MODE: 'env', NODE_ENV: 'production' }, 'NODE_ENV=production'],
+    ['DICKER_ENABLE_ORDERS=true', { AUTH_MODE: 'env', DICKER_ENABLE_ORDERS: 'true' }, 'DICKER_ENABLE_ORDERS=true'],
+  ];
+
+  it.each(cases)('refuses to start with %s', async (_label, env, expected) => {
+    process.env.MCP_ALLOW_INSECURE_DEV = '1';
+    delete process.env.CONDUIT_S2S_SECRET;
+    for (const [k, v] of Object.entries(env)) process.env[k] = v;
+    const logs = captureStderr();
+    const exitSpy = mockExit();
+    try {
+      await expect(startHttpServer()).rejects.toThrow('process.exit:1');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(logs.text()).toContain('cannot be combined');
+      expect(logs.text()).toContain(expected);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('refuses even when a real secret is also set', async () => {
+    process.env.MCP_ALLOW_INSECURE_DEV = '1';
+    process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
+    process.env.AUTH_MODE = 'gateway';
+    const logs = captureStderr();
+    mockExit();
+    try {
+      await expect(startHttpServer()).rejects.toThrow('process.exit:1');
+      assertNoSecrets(logs.text());
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('still starts for local dev: AUTH_MODE=env, not production, orders off', async () => {
+    process.env.MCP_ALLOW_INSECURE_DEV = '1';
+    process.env.AUTH_MODE = 'env';
+    delete process.env.CONDUIT_S2S_SECRET;
+    const logs = captureStderr();
+    try {
+      const server = await listen();
+      expect(server.address).toBe('127.0.0.1');
+    } finally {
+      logs.restore();
+    }
   });
 });
 

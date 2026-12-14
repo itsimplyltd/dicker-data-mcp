@@ -40,6 +40,6 @@ describe('local modes (stdio and AUTH_MODE=env)', () => {
   it('stdio exposes order placement only when DICKER_ENABLE_ORDERS=true', async () => {
     const { writeToolsAllowed } = await import('../context.js');
     expect(writeToolsAllowed({ mode: 'stdio', tier: 'read', s2sVersion: undefined, env: {} as NodeJS.ProcessEnv })).toBe(false);
-    expect(writeToolsAllowed({ mode: 'stdio', tier: 'read', s2sVersion: undefined, env: { DICKER_ENABLE_ORDERS: 'true' } as NodeJS.ProcessEnv })).toBe(true);
+    expect(writeToolsAllowed({ mode: 'stdio', tier: 'read', s2sVersion: undefined, env: { DICKER_ENABLE_ORDERS: 'true', DICKER_MAX_ORDER_VALUE: '500' } as NodeJS.ProcessEnv })).toBe(true);
   });
 });

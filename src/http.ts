@@ -12,7 +12,7 @@ import {
   handleGatewayRequest,
   type GatewayOptions,
 } from './itsl/s2s-v3.js';
-import { REQUIRE_SIGNED_HEADERS, credentialsFromHeaders, httpAuthMode, runWithS2sVersion } from './context.js';
+import { REQUIRE_SIGNED_HEADERS, credentialsFromHeaders, httpAuthMode, ordersFlagEnabled, runWithS2sVersion } from './context.js';
 
 /** Audience the gateway signs for this backend (its S2S vendor id). */
 export const S2S_AUDIENCE = 'dickerdata';
@@ -77,11 +77,36 @@ function isLoopbackHost(host: string): boolean {
 }
 
 /**
+ * MCP_ALLOW_INSECURE_DEV=1 skips S2S, so it is refused outright (whether or not a
+ * secret is set) when the process looks like a real deployment: gateway mode (the
+ * HTTP default), NODE_ENV=production, or order placement enabled.
+ */
+export function insecureDevConflicts(env: NodeJS.ProcessEnv = process.env): string[] {
+  if (env.MCP_ALLOW_INSECURE_DEV === undefined || env.MCP_ALLOW_INSECURE_DEV === '') return [];
+  const conflicts: string[] = [];
+  if (httpAuthMode(env) === 'gateway') conflicts.push('AUTH_MODE is gateway (the default; set AUTH_MODE=env for local use)');
+  if ((env.NODE_ENV ?? '').trim().toLowerCase() === 'production') conflicts.push('NODE_ENV=production');
+  if (ordersFlagEnabled(env)) conflicts.push('DICKER_ENABLE_ORDERS=true');
+  return conflicts;
+}
+
+function refuseUnsafeInsecureDev(): void {
+  const conflicts = insecureDevConflicts();
+  if (conflicts.length === 0) return;
+  logger.error(
+    'Refusing to start HTTP transport: MCP_ALLOW_INSECURE_DEV skips S2S verification and cannot be combined with: ' +
+      conflicts.join('; ') + '.'
+  );
+  process.exit(1);
+}
+
+/**
  * Secret for X-Gateway-S2S on /mcp. Read at HTTP startup, not module load.
  * Empty is fail-closed unless MCP_ALLOW_INSECURE_DEV=1. A known placeholder
  * always refuses, including when the dev flag is set. The secret is never logged.
  */
 function resolveS2sSecret(): string {
+  refuseUnsafeInsecureDev();
   const secret = (process.env.CONDUIT_S2S_SECRET ?? '').trim();
   if (secret && KNOWN_PLACEHOLDER_SECRETS.has(secret.toLowerCase())) {
     logger.error(PLACEHOLDER_S2S_SECRET_ERROR);

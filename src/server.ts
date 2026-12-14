@@ -5,6 +5,7 @@ import {
   callerFromHeaders,
   credentialsFromHeaders,
   currentS2sVersion,
+  ordersConfigured,
   ordersFlagEnabled,
   parseTier,
   writeToolsAllowed,
@@ -79,6 +80,11 @@ export function createRequestFactory(mode: AuthMode): McpServerFactory {
       }
     } else {
       creds = getEnvCredentials();
+      // Over HTTP in env mode the tier still counts only on a verified S2S v3 request.
+      if (mode === 'env' && ctx.requestInfo && currentS2sVersion() === 3) {
+        tier = parseTier(ctx.requestInfo.headers);
+        caller = callerFromHeaders(ctx.requestInfo.headers);
+      }
     }
 
     const writeEnabled = writeToolsAllowed({ mode, tier, s2sVersion: currentS2sVersion() });
@@ -89,7 +95,10 @@ export function createRequestFactory(mode: AuthMode): McpServerFactory {
 /** For the boot log. */
 export function describeWritePolicy(mode: AuthMode): string {
   if (!ordersFlagEnabled()) return 'order placement DISABLED (DICKER_ENABLE_ORDERS is not true)';
-  return mode === 'gateway'
-    ? 'order placement ENABLED for S2S v3 write-tier callers only'
-    : 'order placement ENABLED (single-tenant mode)';
+  if (!ordersConfigured()) {
+    return 'order placement DISABLED (DICKER_ENABLE_ORDERS is true but DICKER_MAX_ORDER_VALUE is not set to a positive number)';
+  }
+  return mode === 'stdio'
+    ? 'order placement ENABLED (stdio, single-tenant)'
+    : 'order placement ENABLED for S2S v3 write-tier callers only';
 }
