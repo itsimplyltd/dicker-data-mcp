@@ -88,9 +88,19 @@ These limits address CVE-2026-111768 / GHSA-46jr-4wx8-v453 (memory exhaustion du
 - `dickerdata_list_invoices` - invoices within a date range.
 - `dickerdata_get_invoice_details` - line-item detail for a sales order/invoice.
 
+### Microsoft CSP subscriptions (read-only)
+- `dickerdata_get_tenant_by_domain` (`domain`) - Microsoft tenant ID for a customer domain.
+- `dickerdata_get_subscription_details` (`tenantId`; optional `subscriptionId`, `subscriptionReference`, `stockCode`, `subscriptionType`, `orderId`) - subscriptions for a tenant.
+- `dickerdata_get_subscription_renewal` (`tenantId`; optional `subscriptionId`, `orderId`) - renewal detail for a subscription.
+- `dickerdata_get_customer_entitlements` (`tenantId`) - Microsoft entitlements for a tenant.
+- `dickerdata_list_annuity` (`annuityType`, `startBillingDate`, `endBillingDate`) - annuity lines for a billing-date range.
+- `dickerdata_csp_invoice_report` (`invoiceStartDate`, `invoiceEndDate`) - CSP invoice report for an invoice-date range.
+
+`tenantId` must be a GUID, `domain` a hostname, and dates `YYYY-MM-DD`; date ranges are capped at 366 days. Dicker does not document response schemas or the allowed `annuityType` values, so responses are passed through untyped.
+
 ### Read and write tools
 
-Only `dickerdata_create_order` writes (it places a real order). The other seven tools are read-only. `dickerdata_create_order` is registered only when `DICKER_ENABLE_ORDERS=true` and `DICKER_MAX_ORDER_VALUE` is set, and:
+Only `dickerdata_create_order` writes (it places a real order). The other fourteen tools are read-only. `dickerdata_create_order` is registered only when `DICKER_ENABLE_ORDERS=true` and `DICKER_MAX_ORDER_VALUE` is set, and:
 
 - over HTTP, in any `AUTH_MODE`, the request is S2S v3 and carries `X-Mcp-Tier: write`. Any other request, including one with no tier header, gets the read tools only; the write tool is neither listed nor callable.
 - over stdio (a single-tenant process the operator starts themselves), the flag and ceiling alone decide.
@@ -105,7 +115,7 @@ Every tool result, including errors, is returned inside `<dicker-data>` ... `</d
 
 ## Scope
 
-This is a v1 / MVP surface covering the core distributor workflow (pricing, ordering, tracking, invoicing). Explicitly out of scope for now: Microsoft CSP/ESD subscription management, Autodesk subscriptions, and annuity-order endpoints - these are much larger, vendor-specific surfaces distinct from core distribution. They can be added as a follow-up if there's demand.
+This is a v1 / MVP surface covering the core distributor workflow (pricing, ordering, tracking, invoicing). Microsoft CSP subscription lookups, tenant/entitlement reads, annuity listing and the CSP invoice report are covered (read-only, see above). The CSP/ESD write endpoints are deliberately excluded and not exposed: creating, cancelling, transitioning or renewing subscriptions, auto-renew changes, tenant creation/edits and association, subscription orders, annuity order confirmation, MCuA signing and opportunity transactions. Still out of scope: Autodesk subscriptions.
 
 ## Development
 

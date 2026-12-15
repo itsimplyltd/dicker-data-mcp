@@ -264,3 +264,94 @@ export async function getInvoiceDetails(
     }),
   });
 }
+
+// ---------------------------------------------------------------------
+// Microsoft CSP subscriptions (read-only)
+//
+// Dicker's spec does not document response schemas, so every response is
+// passed through untyped. Bodies carry only the fields the caller supplied;
+// the optional RequestHeader is omitted, as GetPrice does.
+// ---------------------------------------------------------------------
+
+/** Copies the defined entries of `fields` into a body object, dropping undefined ones. */
+function definedFields(fields: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(fields)) if (v !== undefined) out[k] = v;
+  return out;
+}
+
+/** POST /api/Subscriptions/GetTenantIdByDomain - Microsoft tenant ID for a domain. */
+export async function getTenantIdByDomain(creds: DickerDataCredentials, domain: string): Promise<UntypedVendorResponse> {
+  return apiRequest<UntypedVendorResponse>(creds, 'POST', '/api/Subscriptions/GetTenantIdByDomain', {
+    body: { Domain: domain },
+  });
+}
+
+/** POST /api/Subscriptions/GetSubscriptionDetails - subscriptions for a tenant, optionally narrowed. */
+export async function getSubscriptionDetails(
+  creds: DickerDataCredentials,
+  opts: {
+    tenantId: string;
+    subscriptionId?: string;
+    subscriptionReference?: string;
+    stockCode?: string;
+    subscriptionType?: string;
+    orderId?: string;
+  }
+): Promise<UntypedVendorResponse> {
+  return apiRequest<UntypedVendorResponse>(creds, 'POST', '/api/Subscriptions/GetSubscriptionDetails', {
+    body: {
+      In: definedFields({
+        TenantId: opts.tenantId,
+        SubscriptionReference: opts.subscriptionReference,
+        StockCode: opts.stockCode,
+        SubscriptionId: opts.subscriptionId,
+        SubscriptionType: opts.subscriptionType,
+        OrderId: opts.orderId,
+      }),
+    },
+  });
+}
+
+/** POST /api/Microsoft/GetSubscriptionRenewalDetail - renewal detail for one subscription. */
+export async function getSubscriptionRenewalDetail(
+  creds: DickerDataCredentials,
+  opts: { tenantId: string; subscriptionId?: string; orderId?: string }
+): Promise<UntypedVendorResponse> {
+  return apiRequest<UntypedVendorResponse>(creds, 'POST', '/api/Microsoft/GetSubscriptionRenewalDetail', {
+    body: {
+      In: definedFields({ TenantId: opts.tenantId, SubscriptionId: opts.subscriptionId, OrderId: opts.orderId }),
+    },
+  });
+}
+
+/** GET /api/Microsoft/GetCustomerEntitlements - Microsoft entitlements for a tenant. */
+export async function getCustomerEntitlements(creds: DickerDataCredentials, tenantId: string): Promise<UntypedVendorResponse> {
+  return apiRequest<UntypedVendorResponse>(creds, 'GET', '/api/Microsoft/GetCustomerEntitlements', {
+    query: buildQuery({ In: { TenantId: tenantId } }),
+  });
+}
+
+/** POST /api/GetAnnuityList - annuity (recurring billing) lines for a billing-date range. Read-only listing. */
+export async function listAnnuity(
+  creds: DickerDataCredentials,
+  opts: { annuityType: string; startBillingDate: string; endBillingDate: string }
+): Promise<UntypedVendorResponse> {
+  return apiRequest<UntypedVendorResponse>(creds, 'POST', '/api/GetAnnuityList', {
+    body: {
+      AnnuityType: opts.annuityType,
+      StartBillingDate: opts.startBillingDate,
+      EndBillingDate: opts.endBillingDate,
+    },
+  });
+}
+
+/** POST /api/Subscriptions/CSPInvoiceReport - CSP invoice report for an invoice-date range. */
+export async function getCspInvoiceReport(
+  creds: DickerDataCredentials,
+  opts: { invoiceStartDate: string; invoiceEndDate: string }
+): Promise<UntypedVendorResponse> {
+  return apiRequest<UntypedVendorResponse>(creds, 'POST', '/api/Subscriptions/CSPInvoiceReport', {
+    body: { InvoiceStartDate: opts.invoiceStartDate, InvoiceEndDate: opts.invoiceEndDate },
+  });
+}

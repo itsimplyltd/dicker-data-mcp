@@ -2,11 +2,12 @@ import type { Tool } from '@modelcontextprotocol/server';
 import { ACCOUNT_TOOLS, handleAccountTool } from './account.js';
 import { ORDER_TOOLS, handleOrderTool } from './orders.js';
 import { PRICING_TOOLS, handlePricingTool } from './pricing.js';
+import { SUBSCRIPTION_TOOLS, handleSubscriptionTool } from './subscriptions.js';
 import { errorResult } from './shared.js';
 import type { CallToolResult } from './types.js';
 import type { DickerDataCredentials } from '../types.js';
 
-export const ALL_TOOLS: Tool[] = [...PRICING_TOOLS, ...ORDER_TOOLS, ...ACCOUNT_TOOLS];
+export const ALL_TOOLS: Tool[] = [...PRICING_TOOLS, ...ORDER_TOOLS, ...ACCOUNT_TOOLS, ...SUBSCRIPTION_TOOLS];
 
 /**
  * Tools that change state at Dicker Data. dickerdata_create_order places a real
@@ -18,6 +19,7 @@ export const WRITE_TOOL_NAMES: ReadonlySet<string> = new Set(['dickerdata_create
 const PRICING_NAMES = new Set(PRICING_TOOLS.map((t) => t.name));
 const ORDER_NAMES = new Set(ORDER_TOOLS.map((t) => t.name));
 const ACCOUNT_NAMES = new Set(ACCOUNT_TOOLS.map((t) => t.name));
+const SUBSCRIPTION_NAMES = new Set(SUBSCRIPTION_TOOLS.map((t) => t.name));
 
 /** The tools one request can see and call. Built per request, never shared. */
 export interface ToolSurface {
@@ -46,6 +48,7 @@ export function buildToolSurface({ creds, writeEnabled }: ToolSurfaceOptions): T
       if (PRICING_NAMES.has(name)) return handlePricingTool(name, args, creds);
       if (ORDER_NAMES.has(name)) return handleOrderTool(name, args, creds);
       if (ACCOUNT_NAMES.has(name)) return handleAccountTool(name, args, creds);
+      if (SUBSCRIPTION_NAMES.has(name)) return handleSubscriptionTool(name, args, creds);
       return errorResult(`Unknown tool: ${name}`);
     },
   };
