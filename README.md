@@ -91,16 +91,23 @@ These limits address CVE-2026-111768 / GHSA-46jr-4wx8-v453 (memory exhaustion du
 ### Microsoft CSP subscriptions (read-only)
 - `dickerdata_get_tenant_by_domain` (`domain`) - Microsoft tenant ID for a customer domain.
 - `dickerdata_get_subscription_details` (`tenantId`; optional `subscriptionId`, `subscriptionReference`, `stockCode`, `subscriptionType`, `orderId`) - subscriptions for a tenant.
-- `dickerdata_get_subscription_renewal` (`tenantId`; optional `subscriptionId`, `orderId`) - renewal detail for a subscription.
+- `dickerdata_get_subscription_renewal` (`tenantId`; optional `subscriptionId`, `orderId`) - renewal detail for a subscription. With only `tenantId` it lists all of that customer's subscriptions.
 - `dickerdata_get_customer_entitlements` (`tenantId`) - Microsoft entitlements for a tenant.
 - `dickerdata_list_annuity` (`annuityType`, `startBillingDate`, `endBillingDate`) - annuity lines for a billing-date range.
 - `dickerdata_csp_invoice_report` (`invoiceStartDate`, `invoiceEndDate`) - CSP invoice report for an invoice-date range.
 
 `tenantId` must be a GUID, `domain` a hostname, and dates `YYYY-MM-DD`; date ranges are capped at 366 days. Dicker does not document response schemas or the allowed `annuityType` values, so responses are passed through untyped.
 
+### Adobe subscriptions (read-only)
+- `dickerdata_list_adobe_subscriptions` (`adobeCustomerId`) - the customer's Adobe subscriptions, `GET /api/Adobe/Tenant/{id}/Subscriptions`.
+- `dickerdata_preview_adobe_renewal` (`adobeCustomerId`) - Adobe renewal preview, `GET /api/Adobe/PreviewRenewal`. Preview only; it does not create or change a renewal.
+- `dickerdata_list_adobe_orders` (`adobeCustomerId`; optional `startDate`, `endDate`, `offerId`, `orderType`, `limit` 1-100, `offset`) - Adobe order history, `GET /api/Adobe/Tenant/{id}/Orders`.
+
+`adobeCustomerId` is Adobe's own customer ID, not a Microsoft tenant ID. It goes into a URL path, so it must be 1 to 64 letters, digits or hyphens and anything else is refused before Dicker is called. Dates are `YYYY-MM-DD` (capped at 366 days when both are given). Every Adobe call is an HTTP GET. The same Adobe paths also accept POST and PATCH (placing orders, changing renewals, creating or updating customers); none of that is implemented. Dicker does not document the response fields, so responses are passed through untyped.
+
 ### Read and write tools
 
-Only `dickerdata_create_order` writes (it places a real order). The other fourteen tools are read-only. `dickerdata_create_order` is registered only when `DICKER_ENABLE_ORDERS=true` and `DICKER_MAX_ORDER_VALUE` is set, and:
+Only `dickerdata_create_order` writes (it places a real order). The other seventeen tools are read-only. `dickerdata_create_order` is registered only when `DICKER_ENABLE_ORDERS=true` and `DICKER_MAX_ORDER_VALUE` is set, and:
 
 - over HTTP, in any `AUTH_MODE`, the request is S2S v3 and carries `X-Mcp-Tier: write`. Any other request, including one with no tier header, gets the read tools only; the write tool is neither listed nor callable.
 - over stdio (a single-tenant process the operator starts themselves), the flag and ceiling alone decide.

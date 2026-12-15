@@ -20,9 +20,9 @@ const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/i;
 const ANNUITY_TYPE = /^[A-Za-z0-9 _-]{1,50}$/;
 
-class InputError extends Error {}
+export class InputError extends Error {}
 
-function requireString(args: Record<string, unknown>, key: string): string {
+export function requireString(args: Record<string, unknown>, key: string): string {
   const v = args[key];
   if (typeof v !== 'string' || !v.trim()) throw new InputError(`${key} is required.`);
   return v.trim();
@@ -43,7 +43,7 @@ function tenantIdArg(args: Record<string, unknown>): string {
   return t;
 }
 
-function dateArg(args: Record<string, unknown>, key: string): { text: string; ms: number } {
+export function dateArg(args: Record<string, unknown>, key: string): { text: string; ms: number } {
   const text = requireString(args, key);
   const m = DATE.exec(text);
   const ms = m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : NaN;
@@ -54,7 +54,7 @@ function dateArg(args: Record<string, unknown>, key: string): { text: string; ms
   return { text, ms };
 }
 
-function dateRange(args: Record<string, unknown>, startKey: string, endKey: string): [string, string] {
+export function dateRange(args: Record<string, unknown>, startKey: string, endKey: string): [string, string] {
   const start = dateArg(args, startKey);
   const end = dateArg(args, endKey);
   if (end.ms < start.ms) throw new InputError(`${endKey} must not be before ${startKey}.`);
@@ -100,7 +100,7 @@ export const SUBSCRIPTION_TOOLS: Tool[] = [
   {
     name: 'dickerdata_get_subscription_renewal',
     description:
-      'Renewal detail for a Microsoft CSP subscription via POST /api/Microsoft/GetSubscriptionRenewalDetail. Read-only; it does not schedule or change a renewal. Response shape is not documented by Dicker and is passed through.',
+      'Renewal detail for a Microsoft CSP subscription via POST /api/Microsoft/GetSubscriptionRenewalDetail. Read-only; it does not schedule or change a renewal. Giving only tenantId lists all of that customer\'s subscriptions (verified on production); subscriptionId and orderId narrow it. Response shape is not documented by Dicker and is passed through.',
     inputSchema: {
       type: 'object',
       properties: { tenantId: tenantIdProp, subscriptionId: { type: 'string' }, orderId: { type: 'string' } },
