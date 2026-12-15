@@ -355,3 +355,50 @@ export async function getCspInvoiceReport(
     body: { InvoiceStartDate: opts.invoiceStartDate, InvoiceEndDate: opts.invoiceEndDate },
   });
 }
+
+// ---------------------------------------------------------------------
+// Adobe VIP Marketplace subscriptions (read-only, GET only)
+//
+// The same Adobe paths also accept POST and PATCH (place orders, change
+// renewals, create or update tenants). None of those is implemented here, and
+// every function below issues a GET. The customer ID is Adobe's own customer
+// ID, not a Microsoft tenant ID; it goes into a URL path, so callers validate
+// it and it is percent-encoded here as well. Response schemas are undocumented.
+// ---------------------------------------------------------------------
+
+/** GET /api/Adobe/Tenant/{id}/Subscriptions - all Adobe subscriptions for a customer. */
+export async function listAdobeSubscriptions(creds: DickerDataCredentials, adobeCustomerId: string): Promise<UntypedVendorResponse> {
+  return apiRequest<UntypedVendorResponse>(creds, 'GET', `/api/Adobe/Tenant/${encodeURIComponent(adobeCustomerId)}/Subscriptions`);
+}
+
+/** GET /api/Adobe/PreviewRenewal?tenantId= - preview only; does not create or change a renewal. */
+export async function previewAdobeRenewal(creds: DickerDataCredentials, adobeCustomerId: string): Promise<UntypedVendorResponse> {
+  return apiRequest<UntypedVendorResponse>(creds, 'GET', '/api/Adobe/PreviewRenewal', {
+    query: buildQuery({ tenantId: adobeCustomerId }),
+  });
+}
+
+/** GET /api/Adobe/Tenant/{id}/Orders - order history for a customer, optionally filtered and paged. */
+export async function listAdobeOrders(
+  creds: DickerDataCredentials,
+  opts: {
+    adobeCustomerId: string;
+    startDate?: string;
+    endDate?: string;
+    offerId?: string;
+    orderType?: string;
+    limit?: number;
+    offset?: number;
+  }
+): Promise<UntypedVendorResponse> {
+  return apiRequest<UntypedVendorResponse>(creds, 'GET', `/api/Adobe/Tenant/${encodeURIComponent(opts.adobeCustomerId)}/Orders`, {
+    query: buildQuery({
+      startDate: opts.startDate,
+      endDate: opts.endDate,
+      offerId: opts.offerId,
+      orderType: opts.orderType,
+      limit: opts.limit,
+      offset: opts.offset,
+    }),
+  });
+}
