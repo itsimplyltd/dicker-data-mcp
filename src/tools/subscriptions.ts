@@ -2,10 +2,8 @@ import type { Tool } from '@modelcontextprotocol/server';
 import {
   getCspInvoiceReport,
   getCustomerEntitlements,
-  getSubscriptionDetails,
   getSubscriptionRenewalDetail,
   getTenantIdByDomain,
-  listAnnuity,
 } from '../client.js';
 import type { DickerDataCredentials } from '../types.js';
 import type { CallToolResult } from './types.js';
@@ -18,7 +16,15 @@ const MAX_ID_LENGTH = 200;
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/i;
-const ANNUITY_TYPE = /^[A-Za-z0-9 _-]{1,50}$/;
+
+// Two Dicker endpoints fail on production (2026-12-16; raised with Dicker support):
+// GetSubscriptionDetails always answers "unexpected error", and GetAnnuityList
+// rejects every annuityType tried. Until Dicker answers, the first is served from
+// the renewal endpoint and the second is refused here without calling Dicker.
+// The client functions for both are kept, so restoring them is a change here only.
+const DETAILS_UNSUPPORTED_FILTERS = ['subscriptionReference', 'stockCode', 'subscriptionType'] as const;
+export const ANNUITY_UNAVAILABLE =
+  'dickerdata_list_annuity is temporarily unavailable: the Dicker Data endpoint behind it is failing and has been raised with Dicker support. Retrying will not help. For Microsoft subscription billing use dickerdata_csp_invoice_report; for a customer\'s current subscriptions use dickerdata_get_subscription_renewal.';
 
 class InputError extends Error {}
 
@@ -83,15 +89,15 @@ export const SUBSCRIPTION_TOOLS: Tool[] = [
   {
     name: 'dickerdata_get_subscription_details',
     description:
-      'Microsoft CSP subscription details for a tenant via POST /api/Subscriptions/GetSubscriptionDetails. Read-only. Optionally narrow by the other fields. Response shape is not documented by Dicker and is passed through.',
+      'Microsoft CSP subscriptions for a tenant. Read-only. Dicker\'s own details endpoint is failing, so for now this returns the same data as dickerdata_get_subscription_renewal; use that tool directly and do not call both. Only tenantId, subscriptionId and orderId work at the moment. Response shape is not documented by Dicker and is passed through.',
     inputSchema: {
       type: 'object',
       properties: {
         tenantId: tenantIdProp,
         subscriptionId: { type: 'string' },
-        subscriptionReference: { type: 'string' },
-        stockCode: { type: 'string', description: 'Dicker stock code / part number of the subscription.' },
-        subscriptionType: { type: 'string' },
+        subscriptionReference: { type: 'string', description: 'Temporarily unsupported; leave out.' },
+        stockCode: { type: 'string', description: 'Temporarily unsupported; leave out.' },
+        subscriptionType: { type: 'string', description: 'Temporarily unsupported; leave out.' },
         orderId: { type: 'string' },
       },
       required: ['tenantId'],
@@ -100,7 +106,7 @@ export const SUBSCRIPTION_TOOLS: Tool[] = [
   {
     name: 'dickerdata_get_subscription_renewal',
     description:
-      'Renewal detail for a Microsoft CSP subscription via POST /api/Microsoft/GetSubscriptionRenewalDetail. Read-only; it does not schedule or change a renewal. Response shape is not documented by Dicker and is passed through.',
+      'Microsoft CSP subscriptions for a customer, with quantity, term end, auto-renew and scheduled changes, via POST /api/Microsoft/GetSubscriptionRenewalDetail. Read-only; it does not schedule or change a renewal. Giving only tenantId lists all of that customer\'s subscriptions; subscriptionId and orderId narrow it. Response shape is not documented by Dicker and is passed through.',
     inputSchema: {
       type: 'object',
       properties: { tenantId: tenantIdProp, subscriptionId: { type: 'string' }, orderId: { type: 'string' } },
@@ -115,7 +121,8 @@ export const SUBSCRIPTION_TOOLS: Tool[] = [
   },
   {
     name: 'dickerdata_list_annuity',
-    description: `List annuity (recurring billing) lines via POST /api/GetAnnuityList. Read-only. The billing-date range is at most ${MAX_RANGE_DAYS} days. Dicker does not document the allowed annuityType values.`,
+    description:
+      'TEMPORARILY UNAVAILABLE: do not call. Annuity (recurring billing) lines; the Dicker endpoint is failing and has been raised with Dicker support. Use dickerdata_csp_invoice_report for Microsoft subscription billing instead. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -157,16 +164,16 @@ export async function handleSubscriptionTool(
       }
       case 'dickerdata_get_subscription_details': {
         const tenantId = tenantIdArg(args);
-        return textResult(
-          await getSubscriptionDetails(creds!, {
-            tenantId,
-            subscriptionId: optionalId(args, 'subscriptionId'),
-            subscriptionReference: optionalId(args, 'subscriptionReference'),
-            stockCode: optionalId(args, 'stockCode'),
-            subscriptionType: optionalId(args, 'subscriptionType'),
-            orderId: optionalId(args, 'orderId'),
-          })
-        );
+        const subscriptionId = optionalId(args, 'subscriptionId');
+        const orderId = optionalId(args, 'orderId');
+        // Refused rather than ignored: dropping a filter would return more than was asked for.
+        const unsupported = DETAILS_UNSUPPORTED_FILTERS.filter((k) => optionalId(args, k) !== undefined);
+        if (unsupported.length > 0) {
+          return errorResult(
+            `${unsupported.join(', ')} cannot be used at the moment because Dicker's subscription details endpoint is failing. Call dickerdata_get_subscription_renewal with tenantId only to list all of the customer's subscriptions, then filter the result.`
+          );
+        }
+        return textResult(await getSubscriptionRenewalDetail(creds!, { tenantId, subscriptionId, orderId }));
       }
       case 'dickerdata_get_subscription_renewal': {
         const tenantId = tenantIdArg(args);
@@ -180,14 +187,8 @@ export async function handleSubscriptionTool(
       }
       case 'dickerdata_get_customer_entitlements':
         return textResult(await getCustomerEntitlements(creds!, tenantIdArg(args)));
-      case 'dickerdata_list_annuity': {
-        const annuityType = requireString(args, 'annuityType');
-        if (!ANNUITY_TYPE.test(annuityType)) {
-          return errorResult('annuityType must be 1 to 50 letters, digits, spaces, hyphens or underscores.');
-        }
-        const [startBillingDate, endBillingDate] = dateRange(args, 'startBillingDate', 'endBillingDate');
-        return textResult(await listAnnuity(creds!, { annuityType, startBillingDate, endBillingDate }));
-      }
+      case 'dickerdata_list_annuity':
+        return errorResult(ANNUITY_UNAVAILABLE);
       case 'dickerdata_csp_invoice_report': {
         const [invoiceStartDate, invoiceEndDate] = dateRange(args, 'invoiceStartDate', 'invoiceEndDate');
         return textResult(await getCspInvoiceReport(creds!, { invoiceStartDate, invoiceEndDate }));
