@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getSubscriptionDetails, listAnnuity } from '../client.js';
-import { ANNUITY_UNAVAILABLE, handleSubscriptionTool, SUBSCRIPTION_TOOLS } from '../tools/subscriptions.js';
+import { handleSubscriptionTool, SUBSCRIPTION_TOOLS } from '../tools/subscriptions.js';
 import { ALL_TOOLS, buildToolSurface, WRITE_TOOL_NAMES } from '../tools/index.js';
 import { clearAccessKeyCache } from '../access-key.js';
 import { unwrapUntrustedText, wrapToolResult } from '../untrusted.js';
@@ -28,11 +27,10 @@ describe('subscription tools', () => {
     return { result, url: call?.[0] as string, init: call?.[1] };
   }
 
-  it('registers six read-only tools, none of them in the write set', () => {
+  it('registers five read-only tools, none of them in the write set', () => {
     expect(SUBSCRIPTION_TOOLS.map((t) => t.name).sort()).toEqual([
       'dickerdata_csp_invoice_report',
       'dickerdata_get_customer_entitlements',
-      'dickerdata_get_subscription_details',
       'dickerdata_get_subscription_renewal',
       'dickerdata_get_tenant_by_domain',
       'dickerdata_list_annuity',
@@ -61,34 +59,12 @@ describe('subscription tools', () => {
     }
   );
 
-  it('get_subscription_details is served from the renewal endpoint while Dicker\'s own endpoint fails', async () => {
-    const { result, url, init } = await run('dickerdata_get_subscription_details', { tenantId: TENANT, subscriptionId: 'SUB-1', orderId: 'ORD-1' });
-    expect(result.isError).toBeUndefined();
-    expect(url).toBe(`${BASE}/api/Microsoft/GetSubscriptionRenewalDetail`);
-    expect(JSON.parse(init.body)).toEqual({ In: { TenantId: TENANT, SubscriptionId: 'SUB-1', OrderId: 'ORD-1' } });
-  });
-
-  it('get_subscription_details with only tenantId lists everything for the customer', async () => {
-    const { init } = await run('dickerdata_get_subscription_details', { tenantId: TENANT });
-    expect(JSON.parse(init.body)).toEqual({ In: { TenantId: TENANT } });
-  });
-
-  it.each(['subscriptionReference', 'stockCode', 'subscriptionType'])(
-    'get_subscription_details refuses %s with a pointer to the working tool, without calling Dicker',
-    async (key) => {
-      const result = await handleSubscriptionTool('dickerdata_get_subscription_details', { tenantId: TENANT, [key]: 'X' }, creds);
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toContain(key);
-      expect(textOf(result)).toContain('dickerdata_get_subscription_renewal');
-      expect(fetchMock).not.toHaveBeenCalled();
-    }
-  );
-
-  it('get_subscription_details rejects a missing or non-GUID tenantId and oversize optionals', async () => {
-    for (const args of [{}, { tenantId: 'not-a-guid' }, { tenantId: `${TENANT}x` }, { tenantId: TENANT, orderId: 'x'.repeat(201) }, { tenantId: TENANT, stockCode: 5 }]) {
-      const result = await handleSubscriptionTool('dickerdata_get_subscription_details', args, creds);
-      expect(result.isError).toBe(true);
-    }
+  it('get_subscription_details is no longer a tool and is rejected as unknown', async () => {
+    expect(SUBSCRIPTION_TOOLS.map((t) => t.name)).not.toContain('dickerdata_get_subscription_details');
+    expect(ALL_TOOLS.map((t) => t.name)).not.toContain('dickerdata_get_subscription_details');
+    const result = await handleSubscriptionTool('dickerdata_get_subscription_details', { tenantId: TENANT }, creds);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/Unknown subscription tool/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -126,27 +102,41 @@ describe('subscription tools', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('list_annuity returns a friendly message and never calls Dicker', async () => {
-    for (const args of [{}, { annuityType: 'Microsoft', startBillingDate: '2026-01-01', endBillingDate: '2026-01-31' }]) {
-      const result = await handleSubscriptionTool('dickerdata_list_annuity', args, creds);
-      expect(result.isError).toBe(true);
-      expect(textOf(result)).toBe(`Error: ${ANNUITY_UNAVAILABLE}`);
-    }
-    expect(ANNUITY_UNAVAILABLE).toContain('dickerdata_csp_invoice_report');
-    expect(SUBSCRIPTION_TOOLS.find((t) => t.name === 'dickerdata_list_annuity')?.description).toMatch(/TEMPORARILY UNAVAILABLE/);
-    expect(fetchMock).not.toHaveBeenCalled();
+  it('list_annuity POSTs AnnuityType SPLA with the two billing dates', async () => {
+    const { result, url, init } = await run('dickerdata_list_annuity', { startBillingDate: '2026-01-01', endBillingDate: '2026-01-31' });
+    expect(result.isError).toBeUndefined();
+    expect(url).toBe(`${BASE}/api/GetAnnuityList`);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ AnnuityType: 'SPLA', StartBillingDate: '2026-01-01', EndBillingDate: '2026-01-31' });
   });
 
-  it('the client functions for both failing endpoints are kept for when Dicker fixes them', async () => {
-    fetchMock.mockResolvedValueOnce(keyResponse('ak-sub')).mockResolvedValueOnce(jsonResponse({})).mockResolvedValueOnce(jsonResponse({}));
-    await getSubscriptionDetails(creds, { tenantId: TENANT, subscriptionId: 'S', subscriptionReference: 'R', stockCode: 'C', subscriptionType: 'T', orderId: 'O' });
-    await listAnnuity(creds, { annuityType: 'Microsoft', startBillingDate: '2026-01-01', endBillingDate: '2026-01-31' });
-    expect(fetchMock.mock.calls[1][0]).toBe(`${BASE}/api/Subscriptions/GetSubscriptionDetails`);
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
-      In: { TenantId: TENANT, SubscriptionId: 'S', SubscriptionReference: 'R', StockCode: 'C', SubscriptionType: 'T', OrderId: 'O' },
-    });
-    expect(fetchMock.mock.calls[2][0]).toBe(`${BASE}/api/GetAnnuityList`);
-    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({ AnnuityType: 'Microsoft', StartBillingDate: '2026-01-01', EndBillingDate: '2026-01-31' });
+  it('list_annuity ignores a caller-supplied annuityType and always sends SPLA', async () => {
+    const tool = SUBSCRIPTION_TOOLS.find((t) => t.name === 'dickerdata_list_annuity')!;
+    expect(Object.keys((tool.inputSchema as { properties: object }).properties).sort()).toEqual(['endBillingDate', 'startBillingDate']);
+    const { init } = await run('dickerdata_list_annuity', { annuityType: 'NCE', startBillingDate: '2026-01-01', endBillingDate: '2026-01-31' });
+    expect(JSON.parse(init.body)).toEqual({ AnnuityType: 'SPLA', StartBillingDate: '2026-01-01', EndBillingDate: '2026-01-31' });
+  });
+
+  it('list_annuity description says SPLA only and points to the NCE tools', () => {
+    const d = SUBSCRIPTION_TOOLS.find((t) => t.name === 'dickerdata_list_annuity')!.description!;
+    expect(d).toMatch(/SPLA/);
+    expect(d).toContain('dickerdata_get_subscription_renewal');
+    expect(d).toContain('dickerdata_csp_invoice_report');
+  });
+
+  it('list_annuity rejects bad, reversed, missing and over-long date ranges without calling Dicker', async () => {
+    for (const args of [
+      {},
+      { startBillingDate: '2026-01-01' },
+      { startBillingDate: '2026-1-1', endBillingDate: '2026-01-02' },
+      { startBillingDate: '2026-02-30', endBillingDate: '2026-03-01' },
+      { startBillingDate: '2026-02-01', endBillingDate: '2026-01-01' },
+      { startBillingDate: '2026-01-01', endBillingDate: '2027-01-03' },
+    ]) {
+      const result = await handleSubscriptionTool('dickerdata_list_annuity', args, creds);
+      expect(result.isError).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('csp_invoice_report POSTs the invoice range and accepts exactly 366 days', async () => {
