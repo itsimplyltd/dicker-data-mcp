@@ -287,32 +287,6 @@ export async function getTenantIdByDomain(creds: DickerDataCredentials, domain: 
   });
 }
 
-/** POST /api/Subscriptions/GetSubscriptionDetails - subscriptions for a tenant, optionally narrowed. */
-export async function getSubscriptionDetails(
-  creds: DickerDataCredentials,
-  opts: {
-    tenantId: string;
-    subscriptionId?: string;
-    subscriptionReference?: string;
-    stockCode?: string;
-    subscriptionType?: string;
-    orderId?: string;
-  }
-): Promise<UntypedVendorResponse> {
-  return apiRequest<UntypedVendorResponse>(creds, 'POST', '/api/Subscriptions/GetSubscriptionDetails', {
-    body: {
-      In: definedFields({
-        TenantId: opts.tenantId,
-        SubscriptionReference: opts.subscriptionReference,
-        StockCode: opts.stockCode,
-        SubscriptionId: opts.subscriptionId,
-        SubscriptionType: opts.subscriptionType,
-        OrderId: opts.orderId,
-      }),
-    },
-  });
-}
-
 /** POST /api/Microsoft/GetSubscriptionRenewalDetail - renewal detail for one subscription. */
 export async function getSubscriptionRenewalDetail(
   creds: DickerDataCredentials,
@@ -332,14 +306,17 @@ export async function getCustomerEntitlements(creds: DickerDataCredentials, tena
   });
 }
 
-/** POST /api/GetAnnuityList - annuity (recurring billing) lines for a billing-date range. Read-only listing. */
+/** The only AnnuityType Dicker accepts; fixed here so callers cannot choose it. */
+const SPLA_ANNUITY_TYPE = 'SPLA';
+
+/** POST /api/GetAnnuityList - SPLA annuity orders for a billing-date range. Read-only listing. */
 export async function listAnnuity(
   creds: DickerDataCredentials,
-  opts: { annuityType: string; startBillingDate: string; endBillingDate: string }
+  opts: { startBillingDate: string; endBillingDate: string }
 ): Promise<UntypedVendorResponse> {
   return apiRequest<UntypedVendorResponse>(creds, 'POST', '/api/GetAnnuityList', {
     body: {
-      AnnuityType: opts.annuityType,
+      AnnuityType: SPLA_ANNUITY_TYPE,
       StartBillingDate: opts.startBillingDate,
       EndBillingDate: opts.endBillingDate,
     },

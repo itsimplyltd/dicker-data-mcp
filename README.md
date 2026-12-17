@@ -90,13 +90,12 @@ These limits address CVE-2026-111768 / GHSA-46jr-4wx8-v453 (memory exhaustion du
 
 ### Microsoft CSP subscriptions (read-only)
 - `dickerdata_get_tenant_by_domain` (`domain`) - Microsoft tenant ID for a customer domain.
-- `dickerdata_get_subscription_details` (`tenantId`; optional `subscriptionId`, `orderId`) - subscriptions for a tenant. Dicker's own endpoint is failing, so this currently returns the renewal data below; its other filters are refused for now.
 - `dickerdata_get_subscription_renewal` (`tenantId`; optional `subscriptionId`, `orderId`) - subscriptions with quantity, term end and auto-renew. With only `tenantId` it lists all of that customer's subscriptions.
 - `dickerdata_get_customer_entitlements` (`tenantId`) - Microsoft entitlements for a tenant.
-- `dickerdata_list_annuity` - temporarily unavailable: Dicker's endpoint is failing, so it returns a message pointing to the tools that work and does not call Dicker.
+- `dickerdata_list_annuity` (`startBillingDate`, `endBillingDate`) - SPLA (Services Provider License Agreement) annuity orders for a billing-date range. Does not return NCE/CSP subscriptions; use `dickerdata_get_subscription_renewal` for those and `dickerdata_csp_invoice_report` for Microsoft billing.
 - `dickerdata_csp_invoice_report` (`invoiceStartDate`, `invoiceEndDate`) - CSP invoice report for an invoice-date range.
 
-`tenantId` must be a GUID, `domain` a hostname, and dates `YYYY-MM-DD`; date ranges are capped at 366 days. Dicker does not document response schemas or the allowed `annuityType` values, so responses are passed through untyped.
+`tenantId` must be a GUID, `domain` a hostname, and dates `YYYY-MM-DD`; date ranges are capped at 366 days. Dicker does not document response schemas, so responses are passed through untyped.
 
 ### Read and write tools
 
